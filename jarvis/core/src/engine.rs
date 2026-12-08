@@ -1119,6 +1119,7 @@ impl Engine {
                 let mut batch = crate::training_io::AudioBatch::default();
                 let mut activity = InputActivity::default();
                 let mut gate = BargeGate::default();
+                let mut grok_ear = crate::grok_wake::Ear::default();
                 for raw in rx {
                     let training_enabled = e.host.wake_training();
                     if let Some(replacement)=e.listener.take_reload(&e.data,&e.store,training_enabled){det=replacement;}
@@ -1231,6 +1232,7 @@ impl Engine {
                         gate.reset();
                     }
                     if let Some(live) = live {
+                        grok_ear.reset();
                         let barge = muted_input
                             && e.store.voice_barge_in()
                             && live.voice_barge_in()
@@ -1281,7 +1283,22 @@ impl Engine {
                         continue;
                     }
                     if busy {
+                        grok_ear.reset();
                         continue;
+                    }
+                    if live.is_none() && !e.saying.load(Ordering::Relaxed) && !e.player.playing() && e.store.wake_enabled() {
+                        if let Some(clip) = grok_ear.poll(&raw, Instant::now()) {
+                            let host = e.host.clone();
+                            let key = e.store.with(|s| s.grok_key.clone());
+                            let eng = e.clone();
+                            e.rt.spawn(async move {
+                                if crate::grok_wake::heard_grok(&host, &key, &clip).await && !eng.talking() {
+                                    eng.trigger("грок", 1.0);
+                                }
+                            });
+                        }
+                    } else {
+                        grok_ear.reset();
                     }
                     if !muted_input && !e.player.playing() && !e.music_playing() && !e.timers.is_ringing() {
                         e.noise.lock().unwrap().observe(&raw);

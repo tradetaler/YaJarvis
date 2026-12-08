@@ -29,6 +29,7 @@ mod led_pattern;
 mod llm;
 mod gemini;
 mod gemini_pool;
+mod grok_wake;
 mod voice_error;
 mod cloud_voice;
 mod classic_voice;

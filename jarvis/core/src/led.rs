@@ -401,15 +401,22 @@ fn write(p: &Path, v: i64) {
 const STATION2_PIXELS: usize = 89;
 
 fn station_fb() -> bool {
-    crate::hardware::station_model().id == "station2" && Path::new("/dev/fb0").exists()
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        let vs = std::fs::read_to_string("/sys/class/graphics/fb0/virtual_size").unwrap_or_default();
+        let stride = std::fs::read_to_string("/sys/class/graphics/fb0/stride").unwrap_or_default();
+        vs.trim().starts_with("89")
+            || stride.trim() == "356"
+            || (Path::new("/dev/fb0").exists() && crate::hardware::station_model().id == "station2")
+    })
 }
 
-fn put_bgr(buf: &mut [u8], i: usize, r: u8, g: u8, b: u8) {
+fn put_rgb(buf: &mut [u8], i: usize, r: u8, g: u8, b: u8) {
     let o = i * 4;
     if o + 2 < buf.len() {
-        buf[o] = b;
+        buf[o] = r;
         buf[o + 1] = g;
-        buf[o + 2] = r;
+        buf[o + 2] = b;
     }
 }
 
@@ -417,7 +424,13 @@ fn write_fb(buf: &[u8]) -> std::io::Result<()> {
     static SLOT: Mutex<Option<std::fs::File>> = Mutex::new(None);
     let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
-        *slot = Some(std::fs::OpenOptions::new().write(true).open("/dev/fb0")?);
+        match std::fs::OpenOptions::new().write(true).open("/dev/fb0") {
+            Ok(file) => *slot = Some(file),
+            Err(err) => {
+                log::info!("подсветка: /dev/fb0 не открылся: {err}");
+                return Err(err);
+            }
+        }
     }
     let file = slot.as_mut().unwrap();
     if let Err(err) = (|| -> std::io::Result<()> {
@@ -752,41 +765,41 @@ impl St {
             let g = ((1.0 - red) * 180.0 * opacity * k) as u8;
             let r = (red * 220.0 * opacity * k) as u8;
             for i in 0..n {
-                put_bgr(&mut buf, i, r, g, 0);
+                put_rgb(&mut buf, i, r, g, 0);
             }
         } else if self.muted {
             for i in 0..88 {
-                put_bgr(&mut buf, i, 90, 0, 0);
+                put_rgb(&mut buf, i, 90, 0, 0);
             }
         } else {
             match self.mode {
                 Mode::Listening => {
                     let pulse = 0.45 + 0.55 * (t * 2.2).sin().abs();
                     for i in 0..88 {
-                        put_bgr(&mut buf, i, 0, (40.0 * pulse * k) as u8, (180.0 * pulse * k) as u8);
+                        put_rgb(&mut buf, i, 0, (40.0 * pulse * k) as u8, (180.0 * pulse * k) as u8);
                     }
                 }
                 Mode::Thinking => {
                     let head = ((t * 16.0) as usize) % 88;
                     for i in 0..12 {
                         let v = ((i as f64 / 12.0) * 210.0 * k) as u8;
-                        put_bgr(&mut buf, (head + i) % 88, v, (v as f64 * 0.55) as u8, 0);
+                        put_rgb(&mut buf, (head + i) % 88, v, (v as f64 * 0.55) as u8, 0);
                     }
                 }
                 Mode::Speaking => {
                     let pulse = 0.4 + 0.6 * self.level.clamp(0.0, 1.0);
                     for i in 0..88 {
-                        put_bgr(&mut buf, i, (50.0 * pulse * k) as u8, (210.0 * pulse * k) as u8, (70.0 * pulse * k) as u8);
+                        put_rgb(&mut buf, i, (50.0 * pulse * k) as u8, (210.0 * pulse * k) as u8, (70.0 * pulse * k) as u8);
                     }
                 }
                 Mode::Error | Mode::Alarm => {
                     for i in 0..88 {
-                        put_bgr(&mut buf, i, (200.0 * k) as u8, 0, 0);
+                        put_rgb(&mut buf, i, (200.0 * k) as u8, 0, 0);
                     }
                 }
                 _ => {
                     for i in 0..88 {
-                        put_bgr(&mut buf, i, (20.0 * k) as u8, (20.0 * k) as u8, (90.0 * k) as u8);
+                        put_rgb(&mut buf, i, (20.0 * k) as u8, (20.0 * k) as u8, (90.0 * k) as u8);
                     }
                 }
             }
@@ -968,6 +981,7 @@ impl Leds {
         let mut st = self.inner.st.lock().unwrap();
         st.vol_flash = Some(VolumeFlash::new(lvl, st.vol_flash, Instant::now()));
         st.frame();
+        st.paint_station2();
         self.inner.wake.notify_one();
     }
 
@@ -1151,6 +1165,7 @@ impl Inner {
             Mode::Thinking | Mode::Speaking | Mode::Alarm => Some(Instant::now() + Duration::from_secs(600)),
             Mode::Off => None,
         };
+        st.paint_station2();
         self.wake.notify_one();
     }
 }
@@ -1160,10 +1175,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn station2_pixel_is_bgr() {
+    fn station2_pixel_is_rgb() {
         let mut buf = [0u8; 8];
-        put_bgr(&mut buf, 1, 10, 20, 30);
-        assert_eq!(&buf[4..8], &[30, 20, 10, 0]);
+        put_rgb(&mut buf, 1, 10, 20, 30);
+        assert_eq!(&buf[4..8], &[10, 20, 30, 0]);
     }
 
     #[test]

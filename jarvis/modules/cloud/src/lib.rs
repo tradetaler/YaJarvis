@@ -142,6 +142,20 @@ impl Provider {
             },
             #[cfg(feature="elevenlabs")]
             ("elevenlabs","voices")=>client.get(self.base.join("v2/voices").unwrap()).query(&[("page_size","100")]),
+            #[cfg(feature="grok")]
+            ("grok","stt")=>{
+                let data=STANDARD.decode(params["audio"].as_str().unwrap_or("")).map_err(|_|"Неверный звук STT")?;
+                if data.len()>8*1024*1024 || data.is_empty(){return Err("Звук STT: от 1 байта до 8 МБ".into());}
+                let model=if segment(model){model}else{"grok-voice-transcribe-2.0"};
+                let (file_name, mime) = match params["format"].as_str().unwrap_or("wav").to_ascii_lowercase().as_str() {
+                    "ogg" => ("speech.ogg", "audio/ogg"),
+                    "mp3" => ("speech.mp3", "audio/mpeg"),
+                    _ => ("speech.wav", "audio/wav"),
+                };
+                let mut form=reqwest::multipart::Form::new().text("model",model.to_string()).part("file",reqwest::multipart::Part::bytes(data).file_name(file_name).mime_str(mime).unwrap());
+                if let Some(language)=params["language"].as_str().filter(|s|!s.is_empty()) {form=form.text("language",language.to_string());}
+                client.post(self.base.join("v1/stt").unwrap()).multipart(form)
+            },
             #[cfg(any(feature="openai",feature="elevenlabs"))]
             ("openai"|"elevenlabs","stt")=>{
                 let data=STANDARD.decode(params["audio"].as_str().unwrap_or("")).map_err(|_|"Неверный звук STT")?;
