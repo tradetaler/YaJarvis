@@ -13,6 +13,7 @@ pub fn direct() -> &'static reqwest::Client {
     C.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent(user_agent())
+            .dns_resolver(std::sync::Arc::new(jarvis_cloud::RouterDns::new()))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(2)
@@ -28,6 +29,7 @@ pub fn direct_no_redirect() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(user_agent())
+            .dns_resolver(std::sync::Arc::new(jarvis_cloud::RouterDns::new()))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(15))
             .pool_max_idle_per_host(8)

@@ -257,6 +257,9 @@ fn client(network:&Value)->Result<reqwest::Client,String>{
         .pool_idle_timeout(Some(Duration::from_secs(120)))
         .http2_keep_alive_interval(Some(Duration::from_secs(20)))
         .http2_keep_alive_while_idle(true);
+    if network["socks"].as_str().is_none() {
+        builder = builder.dns_resolver(std::sync::Arc::new(jarvis_cloud::RouterDns::new()));
+    }
     if let Some(socks)=network["socks"].as_str(){let addr:SocketAddr=socks.parse().map_err(|_|"Неверный SOCKS VPN")?;let user=network["user"].as_str().unwrap_or("");let pass=network["pass"].as_str().unwrap_or("");if !addr.ip().is_loopback()||addr.port()==0||user.is_empty()||pass.is_empty(){return Err("Неверный SOCKS VPN".into());}builder=builder.proxy(reqwest::Proxy::all(format!("socks5h://{socks}")).map_err(|_|"Неверный SOCKS VPN")?.basic_auth(user,pass));}
     builder.build().map_err(|_|"Не создать клиент ChatGPT".into())
 }

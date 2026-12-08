@@ -1,9 +1,11 @@
 //! Optional cloud providers. Each provider is independently selected at compile time.
+mod dns;
 use serde_json::{Value,json};
-use std::{time::Duration,net::SocketAddr,sync::Mutex};
+use std::{net::SocketAddr,sync::{Arc,Mutex},time::Duration};
 use base64::{Engine,engine::general_purpose::STANDARD};
 pub type Socket=tokio_tungstenite::WebSocketStream<reqwest::Upgraded>;
 pub use tokio_tungstenite::tungstenite::Message;
+pub use dns::RouterDns;
 
 pub struct Provider {
     id:&'static str,
@@ -86,6 +88,9 @@ impl Provider {
         let mut builder=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(10));
         // Forcing the request version does not disable HTTP/2 negotiation over TLS.
         if websocket { builder = builder.http1_only().pool_max_idle_per_host(0); }
+        if network["socks"].as_str().is_none() {
+            builder = builder.dns_resolver(Arc::new(RouterDns::new()));
+        }
         if let Some(socks)=network["socks"].as_str(){
             let addr:SocketAddr=socks.parse().map_err(|_|"Неверный SOCKS VPN")?;
             let user=network["user"].as_str().unwrap_or("");let pass=network["pass"].as_str().unwrap_or("");
@@ -202,7 +207,7 @@ fn classify_net_error(prefix: &str, error: &reqwest::Error) -> String {
     } else if detail.contains("socks") || detail.contains("proxy") {
         format!("{prefix}: ошибка VPN-прокси")
     } else if detail.contains("dns") || detail.contains("lookup") || detail.contains("resolve") {
-        format!("{prefix}: ошибка DNS")
+        format!("{prefix}: ошибка DNS. Адрес спрашивается у роутера OpenWrt, не у внешнего DNS")
     } else if detail.contains("tls")
         || detail.contains("handshake")
         || detail.contains("certificate")

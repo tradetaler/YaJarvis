@@ -170,6 +170,9 @@ fn resolve_http_client(
         .tcp_keepalive(Duration::from_secs(20))
         .http2_keep_alive_interval(Some(Duration::from_secs(15)))
         .http2_keep_alive_timeout(Duration::from_secs(8));
+    if route["socks"].as_str().is_none() {
+        builder = builder.dns_resolver(std::sync::Arc::new(jarvis_cloud::RouterDns::new()));
+    }
     for root in extra_roots(tls_roots)? {
         builder = builder.add_root_certificate(root);
     }
