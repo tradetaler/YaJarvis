@@ -516,6 +516,7 @@ impl Voice {
             session.insert("tools".into(), json!([]));
         }
         let mut grok_retried = false;
+        let mut grok_wait_ack = self.id == "grok";
         let gemini = self.id == "gemini";
         // Send the real-time stream every 40 ms. Drain up to 160 ms per tick
         // while catching up with speech captured during setup.
@@ -663,10 +664,13 @@ impl Voice {
                             }
                             continue;
                         }
+                        if self.id == "grok" && grok_wait_ack {
+                            grok_wait_ack = false;
+                        }
                         if let Some(rate) = negotiated_input_rate(&event) {
                             diag.input_rate = rate;
                         }
-                        if !started {
+                        if !started && !grok_wait_ack {
                             started = true;
                             if self.id == "openai" {
                                 let max_buf = 4 * crate::audio::MIC_RATE as usize;
@@ -681,7 +685,7 @@ impl Voice {
                         continue;
                     }
                     if kind == "error" || event.get("error").is_some() {
-                        if self.id == "grok" && !started && !grok_retried {
+                        if self.id == "grok" && !grok_retried && (!started || grok_wait_ack) {
                             grok_retried = true;
                             if let Some(slim) = grok_fallback.take() {
                                 log::info!("grok: сессия отклонила настройки, повторяю без инструментов");
