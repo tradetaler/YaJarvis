@@ -11,7 +11,7 @@ use std::{
 
 const RATE: usize = 16_000;
 const MIN_MS: u32 = 280;
-const MAX_MS: u32 = 1400;
+const MAX_MS: u32 = 2500;
 const QUIET_MS: u32 = 340;
 
 pub struct Ear {
