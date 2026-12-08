@@ -47,7 +47,7 @@ impl Ear {
             return None;
         }
         let frame_ms = (pcm.len() * 1000 / RATE).max(1) as u32;
-        let loud = pcm.iter().any(|s| s.unsigned_abs() > 900);
+        let loud = pcm.iter().any(|s| s.unsigned_abs() > 400);
         for &s in pcm {
             self.buf.push_back(s);
         }
@@ -138,10 +138,10 @@ pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
         .or_else(|| response["transcript"].as_str())
         .or_else(|| response.as_str())
         .unwrap_or("");
-    let heard = interpret(text, follow);
-    if !matches!(heard, Heard::Ignore) {
-        log::info!("грок: услышано «{text}»");
+    if !text.is_empty() {
+        log::info!("грок: распознано «{text}»");
     }
+    let heard = interpret(text, follow);
     heard
 }
 

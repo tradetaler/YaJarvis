@@ -891,7 +891,7 @@ impl Voice {
                     .chunks_exact(2)
                     .map(|b| i16::from_le_bytes([b[0], b[1]]))
                     .collect();
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
                 loop {
                     if self.cancelled.load(Ordering::SeqCst) {
                         return Ok(());

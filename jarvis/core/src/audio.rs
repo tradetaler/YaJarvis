@@ -275,6 +275,33 @@ impl Player {
         }
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().unwrap();
+        if let Some(stderr) = child.stderr.take() {
+            // aplay пишет ошибки в stderr. Если его не читать, труба на 64 КБ заполняется
+            // и проигрыватель замирает через несколько секунд.
+            let _ = thread::Builder::new().name("aplay-err".into()).stack_size(64 * 1024).spawn(move || {
+                use std::io::Read;
+                let mut err = stderr;
+                let mut buf = [0u8; 256];
+                let mut last = Vec::<u8>::new();
+                loop {
+                    match err.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            last.extend_from_slice(&buf[..n]);
+                            if last.len() > 400 {
+                                let drop_n = last.len() - 400;
+                                last.drain(..drop_n);
+                            }
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&last);
+                let text = text.trim();
+                if !text.is_empty() {
+                    log::info!("динамик: {text}");
+                }
+            });
+        }
         shrink_pipe(&stdin);
         let (tx, rx) = sync_channel::<Vec<u8>>(512);
         let queued = Arc::new(AtomicUsize::new(0));

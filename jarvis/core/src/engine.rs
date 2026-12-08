@@ -336,6 +336,7 @@ pub struct Engine {
     saying: AtomicBool,
     /// До этого момента (unix ms) следующая фраза без слова «Грок» всё равно считается вопросом.
     grok_follow: AtomicU64,
+    grok_ear_reset: AtomicBool,
     previews: voice_preview::Previews,
     wake_replies: wake_reply::WakeReplyManager,
     wake_reply_sequence: AtomicU64,
@@ -916,7 +917,7 @@ impl Engine {
             store, host, proxy, gemini_pool, mic, player, leds, journal, tools, music, listener, data, timers, bio, raw_mic, rt,
             st: Mutex::default(), reset_wake: AtomicBool::new(false),
             recording_word: AtomicBool::new(false), training_active: AtomicBool::new(false), training_until: Mutex::new(None),
-            speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), grok_follow: AtomicU64::new(0), previews: Default::default(),
+            speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), grok_follow: AtomicU64::new(0), grok_ear_reset: AtomicBool::new(false), previews: Default::default(),
             wake_replies: Default::default(), wake_reply_sequence: AtomicU64::new(0), cmds: Default::default(),
             phrase_spot: Default::default(), phrases: Default::default(),
             last_error_notice: Mutex::default(), error_speaking: AtomicBool::new(false),
@@ -1123,6 +1124,9 @@ impl Engine {
                 let mut gate = BargeGate::default();
                 let mut grok_ear = crate::grok_wake::Ear::default();
                 for raw in rx {
+                    if e.grok_ear_reset.swap(false, Ordering::AcqRel) {
+                        grok_ear.reset();
+                    }
                     let training_enabled = e.host.wake_training();
                     if let Some(replacement)=e.listener.take_reload(&e.data,&e.store,training_enabled){det=replacement;}
                     let (live, busy, muted_input, input) = {
@@ -1294,6 +1298,7 @@ impl Engine {
                             let key = e.store.with(|s| s.grok_key.clone());
                             let eng = e.clone();
                             let follow = e.grok_follow_open();
+                            e.leds.set(Mode::Thinking);
                             e.rt.spawn(async move {
                                 match crate::grok_wake::hear(&host, &key, &clip, follow).await {
                                     crate::grok_wake::Heard::Wake => eng.arm_grok_follow(),
@@ -1306,7 +1311,11 @@ impl Engine {
                                         log::info!("грок: вопрос «{q}»");
                                         let _ = eng.text_turn(q, true).await;
                                     }
-                                    crate::grok_wake::Heard::Ignore => {}
+                                    crate::grok_wake::Heard::Ignore => {
+                                        if !eng.grok_follow_open() && !eng.talking() && !eng.saying.load(Ordering::Relaxed) {
+                                            eng.leds.set(Mode::Off);
+                                        }
+                                    }
                                 }
                             });
                         }
@@ -1538,6 +1547,7 @@ impl Engine {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         self.grok_follow.store(now.saturating_add(8_000), Ordering::Release);
+        self.grok_ear_reset.store(true, Ordering::Release);
         self.leds.set(Mode::Listening);
         log::info!("грок: слушаю вопрос");
     }
@@ -1554,6 +1564,20 @@ impl Engine {
         target: Option<crate::plugins::wake_access::Target>) {
         if source == "слово" && self.recording_word.load(Ordering::Acquire) { return; }
         if self.dismiss_timer(source) { return; }
+        if target.is_none() && self.store.with(|s| s.active_profile().engine == "grok") {
+            let skip = {
+                let st = self.st.lock().unwrap();
+                st.busy || st.last_wake.is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
+            };
+            if skip {
+                return;
+            }
+            self.st.lock().unwrap().last_wake = Some(Instant::now());
+            self.reset_wake.store(true, Ordering::Relaxed);
+            log::info!("грок: слово «{source}», живой сокет не открываю — жду фразу");
+            self.arm_grok_follow();
+            return;
+        }
         let (clip, wake_at) = {
             let mut st = self.st.lock().unwrap();
             if st.busy || st.last_wake.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
@@ -2588,7 +2612,7 @@ impl Engine {
                                         interrupted_say = true;
                                     } else {
                                         log::info!("озвучка в текущей сессии: {err} — открываю отдельную");
-                                        if let Err(e2) = self.say_aloud(&answer, Duration::from_secs(18)) {
+                                        if let Err(e2) = self.say_aloud(&answer, Duration::from_secs(45)) {
                                             log::info!("озвучка: {e2}");
                                             interrupted_say = e2 == INTERRUPTED;
                                             if !interrupted_say {
@@ -2908,7 +2932,7 @@ impl Engine {
     fn say_hook(&self) -> impl Fn(String) + '_ {
         move |answer: String| {
             log::info!("Джарвис: ответ «{}»", crate::plugins::clip(&answer, 200));
-            if let Err(e) = self.say_aloud(&answer, Duration::from_secs(18)) {
+            if let Err(e) = self.say_aloud(&answer, Duration::from_secs(45)) {
                 log::info!("озвучка: {e}");
                 if e != INTERRUPTED {
                     self.earcon(true);
@@ -3378,7 +3402,7 @@ impl Engine {
             SayRxOpts {
                 limit,
                 retry_after,
-                silence_done: Duration::from_millis(1200),
+                silence_done: Duration::from_millis(4000),
                 lead_silence_ms: 250,
                 was_speaking: false,
                 saw_pre_loud: false,
@@ -3408,6 +3432,7 @@ impl Engine {
         let mut quiet_since = Instant::now();
         let mut recorded = Vec::<i16>::new();
         let mut record_overflow = false;
+        let mut started_at: Option<Instant> = None;
         let max_record = sess.rate().saturating_mul(opts.max_record_secs.max(1));
         while quiet_since.elapsed() < opts.silence_done || !heard {
             if self.speech_epoch.load(Ordering::SeqCst) != epoch {
@@ -3416,7 +3441,11 @@ impl Engine {
                 }
                 return Err(INTERRUPTED.into());
             }
-            if t0.elapsed() > opts.limit {
+            let expired = match started_at {
+                Some(at) => at.elapsed() > opts.limit,
+                None => t0.elapsed() > opts.limit.min(Duration::from_secs(20)),
+            };
+            if expired {
                 if started {
                     self.player.stop(true);
                 }
@@ -3446,6 +3475,7 @@ impl Engine {
                         self.start_voice(sess)?;
                         self.leds.set(Mode::Speaking);
                         led_guard.active = true;
+                        started_at = Some(Instant::now());
                         let lead = sess.rate().saturating_mul(opts.lead_silence_ms) / 1000;
                         if lead > 0 {
                             let _ = self.player.write(&vec![0; lead]);
@@ -3460,8 +3490,14 @@ impl Engine {
                             record_overflow = true;
                         }
                     }
-                    if self.player.write(&pcm).is_err() && !self.player.playing() {
-                        return Err(INTERRUPTED.into());
+                    let mut tries = 0;
+                    while let Err(err) = self.player.write(&pcm) {
+                        if !self.player.playing() || tries > 80 {
+                            log::info!("озвучка: плеер не принял звук ({err})");
+                            return Err(INTERRUPTED.into());
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                        tries += 1;
                     }
                     self.leds.level(peak(&pcm) / 9000.0);
                     if is_loud {
