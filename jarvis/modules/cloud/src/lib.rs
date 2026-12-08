@@ -43,6 +43,11 @@ impl Provider {
         };
         let mut url=self.base.join(path).map_err(|_|"Неверный адрес провайдера")?;
         if self.id=="gemini"{url.query_pairs_mut().append_pair("key",key);}
+        // Voice 3.0 берёт модель из query. Без неё сокет на Станции 2 открывается и сразу молчит.
+        if self.id=="grok"{
+            let model=session.and_then(|s|s.get("model")).and_then(|v|v.as_str()).filter(|m| !m.is_empty() && m.len()<=80 && m.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))).unwrap_or("grok-voice-latest");
+            url.query_pairs_mut().append_pair("model", model);
+        }
         let nonce=generate_key();let expected=derive_accept_key(nonce.as_bytes());
         let request=self.client_for(network, true)?.get(url).header("Connection","Upgrade").header("Upgrade","websocket").header("Sec-WebSocket-Version","13").header("Sec-WebSocket-Key",nonce);
         let request=if self.id=="gemini"{request}else if let Some(secret)=secret{request.bearer_auth(secret)}else{self.authenticate(request,key)};
@@ -436,5 +441,34 @@ mod tests {
             assert_eq!(ws.next().await.unwrap().unwrap().into_text().unwrap(),"hello");ws.send(Message::Text("ok".into())).await.unwrap();
         });
         let mut ws=provider.socket("test-key",&json!({})).await.unwrap();ws.send(Message::Text("hello".into())).await.unwrap();assert_eq!(ws.next().await.unwrap().unwrap().into_text().unwrap(),"ok");server.await.unwrap();
+    }
+}
+
+#[cfg(all(test, feature="grok"))]
+mod grok_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, handshake::server::{Request, Response}};
+
+    #[tokio::test]
+    async fn grok_realtime_url_pins_voice_model() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut provider = Provider::new("grok").unwrap();
+        provider.base = format!("http://{addr}/").parse().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_hdr_async(socket, |request: &Request, response: Response| {
+                assert_eq!(request.uri().path(), "/v1/realtime");
+                let query = request.uri().query().unwrap_or("");
+                assert!(query.contains("model=grok-voice-latest"), "{query}");
+                assert_eq!(request.headers()["authorization"], "Bearer test-key");
+                Ok(response)
+            }).await.unwrap();
+            let _ = ws.next().await;
+        });
+        let mut ws = provider.socket_for("test-key", &json!({}), Some(&json!({"model":"grok-voice-latest"}))).await.unwrap();
+        ws.send(Message::Text("hello".into())).await.unwrap();
+        server.await.unwrap();
     }
 }

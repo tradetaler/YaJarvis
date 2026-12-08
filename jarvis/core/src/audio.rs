@@ -237,7 +237,8 @@ impl Player {
         self.stop(true);
         let generation = self.generation.load(Ordering::Acquire);
         let (up, out) = if rate > 0 && rate < OUT_RATE && OUT_RATE % rate == 0 { (Some(Upsampler::new(OUT_RATE / rate)), OUT_RATE) } else { (None, rate) };
-        let bypass = if self.mini1_pcm.is_none() {
+        let station2 = crate::hardware::station_model().id == "station2";
+        let bypass = if self.mini1_pcm.is_none() && !station2 {
             crate::speakervol::duck_before_voice();
             crate::speakervol::duck_gain().zip(crate::speakervol::bypass_pcm())
         } else {
@@ -249,7 +250,7 @@ impl Player {
             cmd
         } else {
             let mut cmd = Command::new(if Path::new("/usr/bin/aplay").exists() { "/usr/bin/aplay" } else { "aplay" });
-            let device = bypass.map_or("default", |(_, pcm)| pcm);
+            let device = if station2 { "soft_volume" } else { bypass.map_or("default", |(_, pcm)| pcm) };
             cmd.args(["-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", &out.to_string(), "-c", "1"]);
             cmd
         };

@@ -222,9 +222,11 @@ impl Voice {
             };
             ((context, defs), socket)
         } else {
+            let grok_model = if p.live_model.is_empty() { "grok-voice-latest" } else { p.live_model.as_str() };
+            let open_session = if self.id == "grok" { json!({"model": grok_model}) } else { Value::Null };
             match tokio::try_join!(
                 async { Ok::<_, String>(prepare.await) },
-                Link::open(provider, &key, Value::Null)
+                Link::open(provider, &key, open_session)
             ) {
                 Ok(pair) => pair,
                 Err(err) => {
@@ -244,7 +246,7 @@ impl Voice {
         };
         let voice = if p.voice.is_empty() {
             match self.id.as_str() {
-                "grok" => "Ara",
+                "grok" => "ara",
                 _ => "cedar",
             }
         } else {

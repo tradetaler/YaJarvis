@@ -4,7 +4,8 @@ set -eu
 cd "$(dirname "$0")"
 : "${VERSION:=dev}" "${REPO:=newfpv/YaJarvis}" "${ZIG:=zig}"
 VERSION=${VERSION#v}
-export JARVIS_VERSION="$VERSION" JARVIS_REPO="$REPO"
+# Каталог плагинов остаётся на upstream. Свои обновления ядра — с форка, чтобы Станция не откатила правку Grok.
+export JARVIS_VERSION="$VERSION" JARVIS_UPDATE_REPO="$REPO" JARVIS_REPO="${JARVIS_CATALOG_REPO:-newfpv/YaJarvis}"
 if [ -z "${STATION_PLUGIN_IDS:-}" ] && [ -z "${JARVIS_UI:-}" ]; then
     npm run build:panel
 fi

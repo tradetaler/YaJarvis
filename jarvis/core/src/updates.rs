@@ -126,7 +126,7 @@ impl Updater {
     pub fn repo(&self) -> String {
         self.store.with(|s| {
             if s.update_repo.is_empty() {
-                crate::DEFAULT_REPO.to_owned()
+                option_env!("JARVIS_UPDATE_REPO").unwrap_or(crate::DEFAULT_REPO).to_owned()
             } else {
                 s.update_repo.clone()
             }
