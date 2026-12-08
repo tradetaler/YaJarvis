@@ -106,6 +106,12 @@ fn should_wake_interrupt(
     wake_prob >= WAKE_INTERRUPT_MIN_PROB
 }
 
+/// Чтение ответа из чата не является разговором: ложное «Джарвис» на эхо колонки
+/// не должно обрывать плеер и зажигать кольцо.
+fn accept_idle_wake(saying: bool, playing: bool) -> bool {
+    !saying && !playing
+}
+
 fn samples_to_ms(samples: u64) -> u64 {
     samples * 1000 / RATE as u64
 }
@@ -1298,7 +1304,6 @@ impl Engine {
                             let key = e.store.with(|s| s.grok_key.clone());
                             let eng = e.clone();
                             let follow = e.grok_follow_open();
-                            e.leds.set(Mode::Thinking);
                             e.rt.spawn(async move {
                                 match crate::grok_wake::hear(&host, &key, &clip, follow).await {
                                     crate::grok_wake::Heard::Wake => eng.arm_grok_follow(),
@@ -1326,9 +1331,15 @@ impl Engine {
                         e.noise.lock().unwrap().observe(&raw);
                     }
                     if hit {
-                        let p = det.wake_prob();
-                        det.reset(); // хвост этого же слова не должен сработать ещё раз
-                        e.trigger("слово", p);
+                        // Эхо ответа часто похоже на «Джарвис». Пока колонка говорит, сбрасываем
+                        // срабатывание и не трогаем плеер, иначе чтение из чата обрывается и загорается кольцо.
+                        if accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing()) {
+                            let p = det.wake_prob();
+                            det.reset();
+                            e.trigger("слово", p);
+                        } else {
+                            det.reset();
+                        }
                     }
                 }
             })
@@ -1556,6 +1567,66 @@ impl Engine {
         self.grok_follow.store(0, Ordering::Release);
     }
 
+    /// Слово уже зажгло кольцо. Дослушиваем фразу в hold и отвечаем текстом,
+    /// тем же путём, что и чат. Живой сокет на Станции 2 звук не отдаёт.
+    fn grok_spoken_turn(self: &Arc<Self>) -> Option<crate::voice_error::VoiceFailure> {
+        let pcm = self.take_question_audio();
+        if pcm.len() < RATE / 4 {
+            log::info!("грок: после слова речи нет — гашу кольцо");
+            self.leds.set(Mode::Off);
+            return None;
+        }
+        let key = self.store.with(|s| s.grok_key.clone());
+        let heard = self.rt.block_on(crate::grok_wake::hear(&self.host, &key, &pcm, true));
+        match heard {
+            crate::grok_wake::Heard::Ask(q) => {
+                log::info!("грок: вопрос «{q}»");
+                self.leds.set(Mode::Thinking);
+                let _ = self.rt.block_on(self.clone().text_turn(q, true));
+            }
+            crate::grok_wake::Heard::Wake => self.arm_grok_follow(),
+            crate::grok_wake::Heard::Ignore => {
+                log::info!("грок: фраза без вопроса");
+                if !self.grok_follow_open() {
+                    self.leds.set(Mode::Off);
+                }
+            }
+        }
+        None
+    }
+
+    fn take_question_audio(&self) -> Vec<i16> {
+        let started = Instant::now();
+        let start_len = self.st.lock().unwrap().hold.len();
+        let mut last_len = start_len;
+        let mut last_growth = Instant::now();
+        let mut started_speech = false;
+        loop {
+            if self.st.lock().unwrap().aborted {
+                let mut st = self.st.lock().unwrap();
+                st.holding = false;
+                return Vec::new();
+            }
+            let len = self.st.lock().unwrap().hold.len();
+            if len > last_len {
+                last_len = len;
+                last_growth = Instant::now();
+                if len > start_len.saturating_add(RATE / 5) {
+                    started_speech = true;
+                }
+            }
+            if crate::grok_wake::utterance_done(started_speech, last_growth.elapsed(), started.elapsed()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let mut st = self.st.lock().unwrap();
+        st.holding = false;
+        let pcm = st.hold.clone();
+        st.hold.clear();
+        pcm
+    }
+
     fn trigger_with_wake(self: &Arc<Self>, source: &str, prob: f32, wake_id: Option<String>) {
         self.begin_wake(source, prob, wake_id, None);
     }
@@ -1564,20 +1635,6 @@ impl Engine {
         target: Option<crate::plugins::wake_access::Target>) {
         if source == "слово" && self.recording_word.load(Ordering::Acquire) { return; }
         if self.dismiss_timer(source) { return; }
-        if target.is_none() && self.store.with(|s| s.active_profile().engine == "grok") {
-            let skip = {
-                let st = self.st.lock().unwrap();
-                st.busy || st.last_wake.is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
-            };
-            if skip {
-                return;
-            }
-            self.st.lock().unwrap().last_wake = Some(Instant::now());
-            self.reset_wake.store(true, Ordering::Relaxed);
-            log::info!("грок: слово «{source}», живой сокет не открываю — жду фразу");
-            self.arm_grok_follow();
-            return;
-        }
         let (clip, wake_at) = {
             let mut st = self.st.lock().unwrap();
             if st.busy || st.last_wake.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
@@ -2108,6 +2165,9 @@ impl Engine {
                 self.journal.fail(&failure.detail);
                 return Some(failure);
             }
+        }
+        if p.engine == "grok" {
+            return self.grok_spoken_turn();
         }
         {
             let t = self.tools.clone();
@@ -4411,6 +4471,14 @@ mod tests {
         assert!(!super::should_wake_interrupt(true, true, false, Some(now - ms(800)), 0.72, now));
         // Уверенный оклик после окна сходимости — перебиваем.
         assert!(super::should_wake_interrupt(true, true, false, Some(now - ms(800)), 0.92, now));
+    }
+
+    #[test]
+    fn chat_playback_is_not_cut_by_a_false_wake() {
+        assert!(!super::accept_idle_wake(true, true));
+        assert!(!super::accept_idle_wake(true, false));
+        assert!(!super::accept_idle_wake(false, true));
+        assert!(super::accept_idle_wake(false, false));
     }
 
     #[tokio::test]

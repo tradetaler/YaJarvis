@@ -47,7 +47,7 @@ impl Ear {
             return None;
         }
         let frame_ms = (pcm.len() * 1000 / RATE).max(1) as u32;
-        let loud = pcm.iter().any(|s| s.unsigned_abs() > 400);
+        let loud = pcm.iter().any(|s| s.unsigned_abs() > 1400);
         for &s in pcm {
             self.buf.push_back(s);
         }
@@ -85,22 +85,38 @@ pub enum Heard {
     Ask(String),
 }
 
-/// `follow` — колонка уже услышала одно «Грок» и ждёт сам вопрос.
+/// `follow` — колонка уже услышала имя и ждёт сам вопрос.
 pub fn interpret(text: &str, follow: bool) -> Heard {
     let t = crate::fastcmd::norm_text(text);
     if t.is_empty() {
         return Heard::Ignore;
     }
-    let mut parts = t.split_whitespace();
-    let first = parts.next().unwrap_or("");
-    if matches!(first, "грок" | "grok" | "грокк") {
-        let rest = parts.collect::<Vec<_>>().join(" ");
-        if rest.is_empty() { Heard::Wake } else { Heard::Ask(rest) }
-    } else if follow {
-        Heard::Ask(t)
-    } else {
-        Heard::Ignore
+    let mut parts: Vec<&str> = t.split_whitespace().collect();
+    while parts.first().is_some_and(|w| matches!(*w, "эй" | "слушай" | "ну" | "так")) {
+        parts.remove(0);
     }
+    let named = parts.first().is_some_and(|w| matches!(*w, "грок" | "grok" | "грокк" | "джарвис" | "жарвис" | "jarvis"));
+    if named {
+        parts.remove(0);
+    } else if !follow {
+        return Heard::Ignore;
+    }
+    if parts.is_empty() {
+        if named || follow { Heard::Wake } else { Heard::Ignore }
+    } else {
+        Heard::Ask(parts.join(" "))
+    }
+}
+
+/// Хватит ли уже ждать конец фразы после слова.
+pub fn utterance_done(started: bool, quiet_for: Duration, waited: Duration) -> bool {
+    if waited >= Duration::from_secs(12) {
+        return true;
+    }
+    if started && quiet_for >= Duration::from_millis(650) {
+        return true;
+    }
+    !started && waited >= Duration::from_millis(2200)
 }
 
 pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
@@ -178,13 +194,43 @@ mod tests {
         }
         assert!(matches!(interpret("Грок", false), Heard::Wake));
         assert!(matches!(interpret("Grok", false), Heard::Wake));
-        assert!(matches!(interpret("джарвис", false), Heard::Ignore));
+        assert!(matches!(interpret("джарвис", false), Heard::Wake));
+        match interpret("Джарвис, который час", false) {
+            Heard::Ask(q) => assert_eq!(q, "который час"),
+            other => panic!("не вопрос: {other:?}"),
+        }
+        match interpret("эй джарвис какая погода", false) {
+            Heard::Ask(q) => assert_eq!(q, "какая погода"),
+            other => panic!("не вопрос: {other:?}"),
+        }
         assert!(matches!(interpret("громче", false), Heard::Ignore));
         match interpret("который час", true) {
             Heard::Ask(q) => assert_eq!(q, "который час"),
             other => panic!("не продолжение: {other:?}"),
         }
         assert!(matches!(interpret("который час", false), Heard::Ignore));
+    }
+
+    #[test]
+    fn quiet_room_does_not_capture() {
+        let mut ear = Ear::default();
+        let now = Instant::now();
+        let noise = vec![300i16; 320];
+        for i in 0..100 {
+            assert!(ear.poll(&noise, now + Duration::from_millis(i * 20)).is_none());
+        }
+        for i in 0..40 {
+            assert!(ear.poll(&[0; 320], now + Duration::from_millis(2000 + i * 20)).is_none());
+        }
+    }
+
+    #[test]
+    fn speech_after_a_pause_is_one_question() {
+        assert!(!utterance_done(true, Duration::from_millis(200), Duration::from_secs(1)));
+        assert!(utterance_done(true, Duration::from_millis(650), Duration::from_secs(2)));
+        assert!(!utterance_done(false, Duration::from_secs(1), Duration::from_secs(1)));
+        assert!(utterance_done(false, Duration::from_secs(2), Duration::from_millis(2200)));
+        assert!(utterance_done(false, Duration::ZERO, Duration::from_secs(12)));
     }
 
     #[test]
