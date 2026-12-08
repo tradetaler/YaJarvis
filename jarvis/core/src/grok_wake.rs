@@ -11,7 +11,7 @@ use std::{
 
 const RATE: usize = 16_000;
 const MIN_MS: u32 = 280;
-const MAX_MS: u32 = 2500;
+const MAX_MS: u32 = 8000;
 const QUIET_MS: u32 = 340;
 
 pub struct Ear {
@@ -47,11 +47,11 @@ impl Ear {
             return None;
         }
         let frame_ms = (pcm.len() * 1000 / RATE).max(1) as u32;
-        let loud = pcm.iter().any(|s| s.unsigned_abs() > 1600);
+        let loud = pcm.iter().any(|s| s.unsigned_abs() > 900);
         for &s in pcm {
             self.buf.push_back(s);
         }
-        while self.buf.len() > RATE * 2 {
+        while self.buf.len() > RATE * 9 {
             self.buf.pop_front();
         }
         if loud {
@@ -72,16 +72,77 @@ impl Ear {
         if !(MIN_MS..=MAX_MS).contains(&voiced) {
             return None;
         }
-        self.busy_until = now + Duration::from_secs(3);
+        self.busy_until = now + Duration::from_millis(600);
         let n = ((voiced + QUIET_MS) as usize * RATE / 1000).min(self.buf.len());
         Some(self.buf.iter().skip(self.buf.len() - n).copied().collect())
     }
 }
 
-pub fn is_wake(text: &str) -> bool {
+#[derive(Debug)]
+pub enum Heard {
+    Ignore,
+    Wake,
+    Ask(String),
+}
+
+/// `follow` — колонка уже услышала одно «Грок» и ждёт сам вопрос.
+pub fn interpret(text: &str, follow: bool) -> Heard {
     let t = crate::fastcmd::norm_text(text);
-    let word = t.split_whitespace().next().unwrap_or("");
-    matches!(word, "грок" | "grok" | "грокк")
+    if t.is_empty() {
+        return Heard::Ignore;
+    }
+    let mut parts = t.split_whitespace();
+    let first = parts.next().unwrap_or("");
+    if matches!(first, "грок" | "grok" | "грокк") {
+        let rest = parts.collect::<Vec<_>>().join(" ");
+        if rest.is_empty() { Heard::Wake } else { Heard::Ask(rest) }
+    } else if follow {
+        Heard::Ask(t)
+    } else {
+        Heard::Ignore
+    }
+}
+
+pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
+    if key.is_empty() || pcm.len() < RATE / 5 {
+        return Heard::Ignore;
+    }
+    let audio = B64.encode(wav_bytes(pcm));
+    let Ok(provider) = host.provider("grok") else {
+        log::info!("грок: нет подключения");
+        return Heard::Ignore;
+    };
+    let response = match provider
+        .request(
+            "grok",
+            json!({
+                "op": "stt",
+                "key": key,
+                "model": "grok-voice-transcribe-2.0",
+                "format": "wav",
+                "language": "ru",
+                "audio": audio
+            }),
+            Duration::from_secs(20),
+        )
+        .await
+    {
+        Ok(response) => response,
+        Err(err) => {
+            log::info!("грок: распознавание не ответило: {err}");
+            return Heard::Ignore;
+        }
+    };
+    let text = response["text"]
+        .as_str()
+        .or_else(|| response["transcript"].as_str())
+        .or_else(|| response.as_str())
+        .unwrap_or("");
+    let heard = interpret(text, follow);
+    if !matches!(heard, Heard::Ignore) {
+        log::info!("грок: услышано «{text}»");
+    }
+    heard
 }
 
 pub fn wav_bytes(pcm: &[i16]) -> Vec<u8> {
@@ -105,49 +166,44 @@ pub fn wav_bytes(pcm: &[i16]) -> Vec<u8> {
     v
 }
 
-pub async fn heard_grok(host: &Host, key: &str, pcm: &[i16]) -> bool {
-    if key.is_empty() || pcm.len() < RATE / 5 {
-        return false;
-    }
-    let audio = B64.encode(wav_bytes(pcm));
-    let Ok(provider) = host.provider("grok") else { return false };
-    let Ok(response) = provider
-        .request(
-            "grok",
-            json!({
-                "op": "stt",
-                "key": key,
-                "model": "grok-voice-transcribe-2.0",
-                "format": "wav",
-                "language": "ru",
-                "audio": audio
-            }),
-            Duration::from_secs(8),
-        )
-        .await
-    else {
-        return false;
-    };
-    let text = response["text"].as_str().or_else(|| response.as_str()).unwrap_or("");
-    let hit = is_wake(text);
-    if hit {
-        log::info!("слово «грок»: {text}");
-    }
-    hit
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn wake_word_is_only_grok() {
-        assert!(is_wake("Грок"));
-        assert!(is_wake("грок, какая погода"));
-        assert!(is_wake("Grok"));
-        assert!(!is_wake("джарвис"));
-        assert!(!is_wake("громче"));
-        assert!(!is_wake(""));
+    fn question_after_grok_is_asked_verbatim() {
+        match interpret("Грок, какая погода", false) {
+            Heard::Ask(q) => assert_eq!(q, "какая погода"),
+            other => panic!("не вопрос: {other:?}"),
+        }
+        assert!(matches!(interpret("Грок", false), Heard::Wake));
+        assert!(matches!(interpret("Grok", false), Heard::Wake));
+        assert!(matches!(interpret("джарвис", false), Heard::Ignore));
+        assert!(matches!(interpret("громче", false), Heard::Ignore));
+        match interpret("который час", true) {
+            Heard::Ask(q) => assert_eq!(q, "который час"),
+            other => panic!("не продолжение: {other:?}"),
+        }
+        assert!(matches!(interpret("который час", false), Heard::Ignore));
+    }
+
+    #[test]
+    fn long_phrase_keeps_its_beginning() {
+        let mut ear = Ear::default();
+        let now = Instant::now();
+        let frame = vec![4000i16; 320];
+        for i in 0..200 {
+            assert!(ear.poll(&frame, now + Duration::from_millis(i * 20)).is_none());
+        }
+        let mut got = None;
+        for i in 0..40 {
+            if let Some(clip) = ear.poll(&[0; 320], now + Duration::from_millis(4000 + i * 20)) {
+                got = Some(clip);
+                break;
+            }
+        }
+        let clip = got.expect("фраза обрезана");
+        assert!(clip.len() > 3 * RATE, "в распознавание ушло только {} сэмплов", clip.len());
     }
 
     #[test]

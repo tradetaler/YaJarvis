@@ -152,8 +152,11 @@ impl Provider {
                     "mp3" => ("speech.mp3", "audio/mpeg"),
                     _ => ("speech.wav", "audio/wav"),
                 };
-                let mut form=reqwest::multipart::Form::new().text("model",model.to_string()).part("file",reqwest::multipart::Part::bytes(data).file_name(file_name).mime_str(mime).unwrap());
+                // Поля строго до файла: xAI игнорирует file, если он не последний.
+                let mut form=reqwest::multipart::Form::new().text("model",model.to_string());
                 if let Some(language)=params["language"].as_str().filter(|s|!s.is_empty()) {form=form.text("language",language.to_string());}
+                form=form.text("keyterm","Грок");
+                let form=form.part("file",reqwest::multipart::Part::bytes(data).file_name(file_name).mime_str(mime).unwrap());
                 client.post(self.base.join("v1/stt").unwrap()).multipart(form)
             },
             #[cfg(any(feature="openai",feature="elevenlabs"))]

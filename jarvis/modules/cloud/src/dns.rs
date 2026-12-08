@@ -77,8 +77,14 @@ async fn lookup_a(host: &str) -> io::Result<Vec<Ipv4Addr>> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "dns: роутер не ответил");
     for ip in servers {
         match ask(SocketAddr::new(ip.into(), 53), host).await {
-            Ok(Answer::Ips(ips)) if !ips.is_empty() => return Ok(ips),
-            Ok(Answer::Nx) => return Err(io::Error::new(io::ErrorKind::NotFound, "dns: роутер не знает это имя")),
+            Ok(Answer::Ips(ips)) => {
+                let ips: Vec<_> = ips.into_iter().filter(|ip| !ip.is_unspecified()).collect();
+                if !ips.is_empty() {
+                    return Ok(ips);
+                }
+                last = io::Error::new(io::ErrorKind::NotFound, "dns: пустой ответ");
+            }
+            Ok(Answer::Nx) => last = io::Error::new(io::ErrorKind::NotFound, "dns: этот сервер не знает имя"),
             Ok(_) => last = io::Error::new(io::ErrorKind::NotFound, "dns: пустой ответ"),
             Err(e) => last = e,
         }

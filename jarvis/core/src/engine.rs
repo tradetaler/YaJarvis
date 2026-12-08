@@ -334,6 +334,8 @@ pub struct Engine {
     speech_epoch: AtomicU64,
     speech_notify: tokio::sync::Notify,
     saying: AtomicBool,
+    /// До этого момента (unix ms) следующая фраза без слова «Грок» всё равно считается вопросом.
+    grok_follow: AtomicU64,
     previews: voice_preview::Previews,
     wake_replies: wake_reply::WakeReplyManager,
     wake_reply_sequence: AtomicU64,
@@ -914,7 +916,7 @@ impl Engine {
             store, host, proxy, gemini_pool, mic, player, leds, journal, tools, music, listener, data, timers, bio, raw_mic, rt,
             st: Mutex::default(), reset_wake: AtomicBool::new(false),
             recording_word: AtomicBool::new(false), training_active: AtomicBool::new(false), training_until: Mutex::new(None),
-            speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), previews: Default::default(),
+            speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), grok_follow: AtomicU64::new(0), previews: Default::default(),
             wake_replies: Default::default(), wake_reply_sequence: AtomicU64::new(0), cmds: Default::default(),
             phrase_spot: Default::default(), phrases: Default::default(),
             last_error_notice: Mutex::default(), error_speaking: AtomicBool::new(false),
@@ -1291,9 +1293,20 @@ impl Engine {
                             let host = e.host.clone();
                             let key = e.store.with(|s| s.grok_key.clone());
                             let eng = e.clone();
+                            let follow = e.grok_follow_open();
                             e.rt.spawn(async move {
-                                if crate::grok_wake::heard_grok(&host, &key, &clip).await && !eng.talking() {
-                                    eng.trigger("грок", 1.0);
+                                match crate::grok_wake::hear(&host, &key, &clip, follow).await {
+                                    crate::grok_wake::Heard::Wake => eng.arm_grok_follow(),
+                                    crate::grok_wake::Heard::Ask(q) => {
+                                        if eng.talking() {
+                                            return;
+                                        }
+                                        eng.clear_grok_follow();
+                                        eng.leds.set(Mode::Thinking);
+                                        log::info!("грок: вопрос «{q}»");
+                                        let _ = eng.text_turn(q, true).await;
+                                    }
+                                    crate::grok_wake::Heard::Ignore => {}
                                 }
                             });
                         }
@@ -1500,6 +1513,37 @@ impl Engine {
     /// Начать разговор (по слову, по кнопке в настройках).
     pub fn trigger(self: &Arc<Self>, source: &str, prob: f32) {
         self.trigger_with_wake(source, prob, None);
+    }
+
+    fn grok_follow_open(&self) -> bool {
+        let until = self.grok_follow.load(Ordering::Acquire);
+        if until == 0 {
+            return false;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if now >= until {
+            self.grok_follow.store(0, Ordering::Release);
+            false
+        } else {
+            true
+        }
+    }
+
+    fn arm_grok_follow(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        self.grok_follow.store(now.saturating_add(8_000), Ordering::Release);
+        self.leds.set(Mode::Listening);
+        log::info!("грок: слушаю вопрос");
+    }
+
+    fn clear_grok_follow(&self) {
+        self.grok_follow.store(0, Ordering::Release);
     }
 
     fn trigger_with_wake(self: &Arc<Self>, source: &str, prob: f32, wake_id: Option<String>) {
