@@ -714,8 +714,8 @@ impl Tools {
             defs.push(json!({"type": "function", "name": "music_control",
                 "description": desc,
                 "parameters": {"type": "object", "properties": {
-                    "command": {"type": "string", "description": "команда по-русски, например «пауза», «продолжи», «перемотай вперёд на 2 минуты», «назад на 30 секунд», «сначала», «следующее», «включи похожее», «включи повтор», «выключи повтор», «поставь лайк», «убери лайк», «выключи музыку», «что играет»"}},
-                    "required": ["command"]}}));
+                    "command": {"type": "string", "description": "команда по-русски, например «пауза», «продолжи», «перемотай вперёд на 2 минуты», «назад на 30 секунд», «сначала», «следующее», «включи похожее», «включи повтор», «выключи повтор», «поставь лайк», «убери лайк», «выключи музыку», «что играет»"}
+                }, "required": ["command"]}}));
         }
         if self.timers.is_some() && self.store.with(|s| s.native_timers || s.standalone_no_alice) {
             defs.push(def("schedule"));

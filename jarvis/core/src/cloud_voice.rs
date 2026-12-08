@@ -244,13 +244,13 @@ impl Voice {
         } else {
             &p.live_model
         };
-        let voice = if p.voice.is_empty() {
-            match self.id.as_str() {
-                "grok" => "ara",
-                _ => "cedar",
-            }
+        let voice_owned = p.voice.to_ascii_lowercase();
+        let voice = if self.id == "grok" {
+            if voice_owned.is_empty() { "eve" } else { voice_owned.as_str() }
+        } else if p.voice.is_empty() {
+            "cedar"
         } else {
-            &p.voice
+            p.voice.as_str()
         };
         let start = match self.id.as_str() {
             "grok" => json!({"type":"session.update","session":{"instructions":format!("{instructions}\n{context}"),"voice":voice,"turn_detection":{"type":"server_vad"},"audio":{"input":{"format":{"type":"audio/pcm","rate":24000}},"output":{"format":{"type":"audio/pcm","rate":24000}}},"tools":defs}}),
@@ -498,12 +498,24 @@ impl Voice {
         tz: &jiff::tz::TimeZone,
         vpn_blocked: &impl Fn() -> bool,
     ) -> Result<(), String> {
-        if let Some(start) = initial_send {
-            if let Err(err) = send(&mut socket, start).await {
-                self.set_failure(classify(&self.id, Stage::Connect, &err, None, vpn_blocked()));
-                return Err(err);
+        let mut grok_config = if self.id == "grok" {
+            initial_send
+        } else {
+            if let Some(start) = initial_send {
+                if let Err(err) = send(&mut socket, start).await {
+                    self.set_failure(classify(&self.id, Stage::Connect, &err, None, vpn_blocked()));
+                    return Err(err);
+                }
             }
+            None
+        };
+        let mut grok_fallback = grok_config.clone();
+        if let Some(cfg) = grok_fallback.as_mut()
+            && let Some(session) = cfg.get_mut("session").and_then(|v| v.as_object_mut())
+        {
+            session.insert("tools".into(), json!([]));
         }
+        let mut grok_retried = false;
         let gemini = self.id == "gemini";
         // Send the real-time stream every 40 ms. Drain up to 160 ms per tick
         // while catching up with speech captured during setup.
@@ -643,6 +655,14 @@ impl Voice {
                     let kind = event["type"].as_str().unwrap_or("");
                     diag.note_event(kind);
                     if event.get("setupComplete").is_some() || ["session.started", "session.updated", "session.created"].contains(&kind) {
+                        if self.id == "grok" && grok_config.is_some() {
+                            let cfg = grok_config.take().unwrap();
+                            if let Err(err) = send(&mut socket, cfg).await {
+                                self.set_failure(classify(&self.id, Stage::Connect, &err, None, vpn_blocked()));
+                                return Err(err);
+                            }
+                            continue;
+                        }
                         if let Some(rate) = negotiated_input_rate(&event) {
                             diag.input_rate = rate;
                         }
@@ -661,6 +681,17 @@ impl Voice {
                         continue;
                     }
                     if kind == "error" || event.get("error").is_some() {
+                        if self.id == "grok" && !started && !grok_retried {
+                            grok_retried = true;
+                            if let Some(slim) = grok_fallback.take() {
+                                log::info!("grok: сессия отклонила настройки, повторяю без инструментов");
+                                if let Err(err) = send(&mut socket, slim).await {
+                                    self.set_failure(classify(&self.id, Stage::Connect, &err, None, vpn_blocked()));
+                                    return Err(err);
+                                }
+                                continue;
+                            }
+                        }
                         let message = event
                             .pointer("/error/message")
                             .and_then(Value::as_str)
@@ -711,7 +742,8 @@ impl Voice {
                     }
                     if ["session.output_audio.delta", "response.audio.delta", "response.output_audio.delta"].contains(&kind) {
                         diag.audio_chunks += 1;
-                        self.audio(event["delta"].as_str().unwrap_or("")).await?;
+                        let pcm = event["delta"].as_str().or_else(|| event["audio"].as_str()).unwrap_or("");
+                        self.audio(pcm).await?;
                         speaking = true;
                     }
                     if let Some(content) = event.get("serverContent") {
@@ -750,6 +782,9 @@ impl Voice {
                         }
                     }
                     let mut calls = vec![];
+                    if kind == "response.output_item.done" && event["item"]["type"] == "function_call" {
+                        calls.push(event["item"].clone());
+                    }
                     if kind == "response.event" && event["event"]["type"] == "response.output_item.done" && event["event"]["item"]["type"] == "function_call" {
                         calls.push(event["event"]["item"].clone());
                     }

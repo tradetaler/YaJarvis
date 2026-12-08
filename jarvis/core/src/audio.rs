@@ -250,7 +250,9 @@ impl Player {
             cmd
         } else {
             let mut cmd = Command::new(if Path::new("/usr/bin/aplay").exists() { "/usr/bin/aplay" } else { "aplay" });
-            let device = if station2 { "soft_volume" } else { bypass.map_or("default", |(_, pcm)| pcm) };
+            // Станция 2: «default» — это softvol поверх dmix, его громкость двигает панель.
+            // Отдельный «soft_volume» на части прошивок не открывается, и ответа не слышно.
+            let device = if station2 { "default" } else { bypass.map_or("default", |(_, pcm)| pcm) };
             cmd.args(["-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", &out.to_string(), "-c", "1"]);
             cmd
         };

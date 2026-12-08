@@ -81,7 +81,7 @@ pub async fn volume(State(app): State<App>, body: axum::body::Bytes) -> Response
     let lvl = lvl.clamp(0, 10);
     match tokio::task::spawn_blocking(move || crate::speakervol::set_alice_volume(lvl)).await.unwrap_or_else(|e| Err(e.to_string())) {
         Ok(()) => {
-            if input["button"] == true { app.engine.volume_button_feedback(lvl); }
+            app.engine.volume_button_feedback(lvl);
             reply(StatusCode::OK, json!({"volume": lvl}))
         }
         Err(e) => super::bad(e),

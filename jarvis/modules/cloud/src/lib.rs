@@ -85,7 +85,7 @@ impl Provider {
         if !network.is_object(){return Err("Хост не предоставил сетевой маршрут".into());}
         let mut saved=if websocket { &self.websocket } else { &self.client }.lock().unwrap();
         if let Some((route,client))=saved.as_ref(){if route==network{return Ok(client.clone());}}
-        let mut builder=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(10));
+        let mut builder=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(if websocket { 20 } else { 10 }));
         // Forcing the request version does not disable HTTP/2 negotiation over TLS.
         if websocket { builder = builder.http1_only().pool_max_idle_per_host(0); }
         if network["socks"].as_str().is_none() {

@@ -8,7 +8,7 @@ use crate::settings::LedSettings;
 use std::{
     collections::{BTreeMap, HashMap},
     f64::consts::PI,
-    io::Write,
+    io::{Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
@@ -398,13 +398,46 @@ fn write(p: &Path, v: i64) {
     }
 }
 
+const STATION2_PIXELS: usize = 89;
+
+fn station_fb() -> bool {
+    crate::hardware::station_model().id == "station2" && Path::new("/dev/fb0").exists()
+}
+
+fn put_bgr(buf: &mut [u8], i: usize, r: u8, g: u8, b: u8) {
+    let o = i * 4;
+    if o + 2 < buf.len() {
+        buf[o] = b;
+        buf[o + 1] = g;
+        buf[o + 2] = r;
+    }
+}
+
+fn write_fb(buf: &[u8]) -> std::io::Result<()> {
+    static SLOT: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Some(std::fs::OpenOptions::new().write(true).open("/dev/fb0")?);
+    }
+    let file = slot.as_mut().unwrap();
+    if let Err(err) = (|| -> std::io::Result<()> {
+        file.seek(std::io::SeekFrom::Start(0))?;
+        file.write_all(buf)?;
+        Ok(())
+    })() {
+        *slot = None;
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn current_trigger(raw: &str) -> &str {
     raw.split_whitespace().find(|f| f.starts_with('[') && f.ends_with(']')).map(|f| f.trim_matches(['[', ']'])).unwrap_or("")
 }
 
 impl St {
     fn available(&self) -> bool {
-        !self.chans.is_empty() || !self.clock.is_empty()
+        !self.chans.is_empty() || !self.clock.is_empty() || station_fb()
     }
 
     fn take_triggers(&mut self) {
@@ -693,6 +726,75 @@ impl St {
             }
         }
     }
+
+    /// Кольцо Станции 2 — это /dev/fb0, а не /sys/class/leds. Без этого кадр подсветка не загорается.
+    fn paint_station2(&self) {
+        if !station_fb() {
+            return;
+        }
+        let vol = self.vol_flash.and_then(|flash| flash.sample(Instant::now()));
+        let active = !self.off && (self.mode != Mode::Off || vol.is_some() || self.muted);
+        static LIT: Mutex<bool> = Mutex::new(false);
+        let mut lit = LIT.lock().unwrap_or_else(|e| e.into_inner());
+        if !active {
+            if *lit {
+                let _ = write_fb(&[0u8; STATION2_PIXELS * 4]);
+                *lit = false;
+            }
+            return;
+        }
+        let mut buf = [0u8; STATION2_PIXELS * 4];
+        let k = self.bright_k.clamp(0.25, 1.0);
+        let t = self.since.elapsed().as_secs_f64();
+        if let Some((level, opacity)) = vol {
+            let n = ((level / 10.0) * 88.0).round().clamp(0.0, 88.0) as usize;
+            let red = ((level - 1.0) / 9.0).clamp(0.0, 1.0);
+            let g = ((1.0 - red) * 180.0 * opacity * k) as u8;
+            let r = (red * 220.0 * opacity * k) as u8;
+            for i in 0..n {
+                put_bgr(&mut buf, i, r, g, 0);
+            }
+        } else if self.muted {
+            for i in 0..88 {
+                put_bgr(&mut buf, i, 90, 0, 0);
+            }
+        } else {
+            match self.mode {
+                Mode::Listening => {
+                    let pulse = 0.45 + 0.55 * (t * 2.2).sin().abs();
+                    for i in 0..88 {
+                        put_bgr(&mut buf, i, 0, (40.0 * pulse * k) as u8, (180.0 * pulse * k) as u8);
+                    }
+                }
+                Mode::Thinking => {
+                    let head = ((t * 16.0) as usize) % 88;
+                    for i in 0..12 {
+                        let v = ((i as f64 / 12.0) * 210.0 * k) as u8;
+                        put_bgr(&mut buf, (head + i) % 88, v, (v as f64 * 0.55) as u8, 0);
+                    }
+                }
+                Mode::Speaking => {
+                    let pulse = 0.4 + 0.6 * self.level.clamp(0.0, 1.0);
+                    for i in 0..88 {
+                        put_bgr(&mut buf, i, (50.0 * pulse * k) as u8, (210.0 * pulse * k) as u8, (70.0 * pulse * k) as u8);
+                    }
+                }
+                Mode::Error | Mode::Alarm => {
+                    for i in 0..88 {
+                        put_bgr(&mut buf, i, (200.0 * k) as u8, 0, 0);
+                    }
+                }
+                _ => {
+                    for i in 0..88 {
+                        put_bgr(&mut buf, i, (20.0 * k) as u8, (20.0 * k) as u8, (90.0 * k) as u8);
+                    }
+                }
+            }
+        }
+        if write_fb(&buf).is_ok() {
+            *lit = true;
+        }
+    }
 }
 
 impl Leds {
@@ -790,10 +892,12 @@ impl Leds {
                         if st.mode == Mode::Off {
                             if st.vol_flash.is_some() {
                                 st.frame();
+                                st.paint_station2();
                                 let (guard, _) = inner.wake.wait_timeout(st, VOLUME_FRAME_INTERVAL).unwrap();
                                 st = guard;
                                 continue;
                             }
+                            st.paint_station2();
                             if st.clock_fn.is_some() && !st.clock.is_empty() {
                                 st.frame();
                                 let (guard, _) = inner.wake.wait_timeout(st, Duration::from_secs(1)).unwrap();
@@ -804,6 +908,7 @@ impl Leds {
                             continue;
                         }
                         st.frame();
+                        st.paint_station2();
                         if st.until.is_some_and(|u| Instant::now() >= u) {
                             drop(st);
                             inner.set_inner(Mode::Off, false);
@@ -1053,6 +1158,13 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn station2_pixel_is_bgr() {
+        let mut buf = [0u8; 8];
+        put_bgr(&mut buf, 1, 10, 20, 30);
+        assert_eq!(&buf[4..8], &[30, 20, 10, 0]);
+    }
 
     #[test]
     fn volume_retargets_from_current_frame_and_fades() {
