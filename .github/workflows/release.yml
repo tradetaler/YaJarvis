@@ -2,15 +2,23 @@ name: Build release
 on:
   push:
     tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Тег релиза
+        required: true
+        default: v0.10.35
 permissions:
   contents: read
+env:
+  REL_NAME: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
 jobs:
   station:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Require release notes
-        run: test -s "docs/releases/${GITHUB_REF_NAME#v}.md"
+        run: test -s "docs/releases/${REL_NAME#v}.md"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -27,7 +35,7 @@ jobs:
         working-directory: jarvis
       - run: sh build.sh
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ env.REL_NAME }}
           REPO: ${{ github.repository }}
           JARVIS_UI: ${{ github.workspace }}/build/ui/panel
       - uses: actions/upload-artifact@v4
@@ -69,7 +77,7 @@ jobs:
         working-directory: jarvis
       - shell: bash
         run: |
-          export JARVIS_VERSION="${GITHUB_REF_NAME#v}" JARVIS_REPO="$GITHUB_REPOSITORY"
+          export JARVIS_VERSION="${REL_NAME#v}" JARVIS_REPO="$GITHUB_REPOSITORY"
           cd jarvis
           cargo build --locked --release -p jarvis-setup
           mkdir -p ../build/setup
@@ -96,8 +104,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd build/release && sha256sum JarvisSetup-* >> SHA256SUMS)
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" build/release/* --verify-tag --title "YaJarvis $GITHUB_REF_NAME" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
+          if ! gh release view "$REL_NAME" >/dev/null 2>&1; then
+            gh release create "$REL_NAME" build/release/* --verify-tag --title "YaJarvis $REL_NAME" --notes-file "docs/releases/${REL_NAME#v}.md"
           fi
-          sh scripts/counter-assets.sh "${GITHUB_REF_NAME#v}"
+          sh scripts/counter-assets.sh "${REL_NAME#v}"
           gh workflow run stats.yml --ref main || true
