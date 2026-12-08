@@ -15,6 +15,8 @@ x86_64 | amd64) arch=amd64 ;;
 aarch64 | arm64) arch=arm64 ;;
 *) echo "Процессор не поддерживается: $(uname -m)" >&2; exit 1 ;;
 esac
+# На Apple Silicon нет своего раннера в этом форке: Intel-сборку запускает Rosetta.
+if [ "$os" = darwin ] && [ "$arch" = arm64 ]; then arch=amd64; fi
 name="JarvisSetup-$os-$arch"
 base="https://github.com/$REPO/releases/latest/download"
 dir="$(mktemp -d)"

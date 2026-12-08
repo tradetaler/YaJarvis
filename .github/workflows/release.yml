@@ -59,9 +59,6 @@ jobs:
           - runner: macos-15-intel
             asset: darwin-amd64
             bin: jarvis-setup
-          - runner: macos-14
-            asset: darwin-arm64
-            bin: jarvis-setup
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
