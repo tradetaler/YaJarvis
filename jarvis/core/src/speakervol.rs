@@ -16,6 +16,9 @@ use std::{
 };
 
 const DIRECT_MASTER_PCT: [i64; 11] = [0, 15, 25, 35, 45, 55, 65, 75, 85, 93, 100];
+/// На Станции 2 слышный регулятор — Digital. Старый установщик оставил его на 100%,
+/// а панель меняла только Master, поэтому громкость не двигалась.
+const STATION2_CONTROLS: &[&str] = &["Digital", "Master", "Soft Volume"];
 static MUTED: AtomicBool = AtomicBool::new(false);
 
 pub fn is_alice_available() -> bool {
@@ -233,8 +236,13 @@ pub fn speaker_volume() -> Option<i64> {
     current_volume().map(|v| v.round() as i64)
 }
 
-/// Уровень Алисы 0..10 с половинками: свежий iohub/stereo_pair -> свежая строка журнала -> Master.
+/// Уровень Алисы 0..10 с половинками: на Станции 2 сначала Digital, иначе журнал Алисы и Master.
 fn current_volume() -> Option<f64> {
+    if station2()
+        && let Some(p) = station2_percent()
+    {
+        return Some(master_level_from_pct(p));
+    }
     if let Some(level) = ducked_level() {
         return Some(level);
     }
@@ -530,6 +538,50 @@ fn amixer_set(args: &[&str]) -> Result<(), String> {
     }
 }
 
+fn station2() -> bool {
+    crate::hardware::station_model().id == "station2"
+}
+
+fn set_named(name: &str, value: &str) -> bool {
+    Command::new("amixer")
+        .args(["-c", "0", "sset", name, value])
+        .output()
+        .is_ok_and(|o| o.status.success())
+        || Command::new("amixer")
+            .args(["sset", name, value])
+            .output()
+            .is_ok_and(|o| o.status.success())
+}
+
+fn control_percent(name: &str) -> Option<i64> {
+    let out = Command::new("amixer")
+        .args(["-c", "0", "sget", name])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .or_else(|| {
+            Command::new("amixer")
+                .args(["sget", name])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+        })?;
+    parse_master(&String::from_utf8_lossy(&out.stdout)).map(|(pct, _)| pct)
+}
+
+fn station2_percent() -> Option<i64> {
+    STATION2_CONTROLS.iter().find_map(|name| control_percent(name))
+}
+
+fn set_station2_percent(pct: i64) -> Result<(), String> {
+    let value = format!("{pct}%");
+    if STATION2_CONTROLS.iter().any(|name| set_named(name, &value)) {
+        Ok(())
+    } else {
+        Err("amixer не смог изменить громкость Станции 2".into())
+    }
+}
+
 static SAVED_VOLUME: OnceLock<PathBuf> = OnceLock::new();
 
 /// Без Алисы громкость после перезагрузки никто не восстанавливает: Master стартует на 100%,
@@ -589,7 +641,11 @@ fn save_volume(lvl: i64) {
 pub fn set_direct_volume(lvl: i64) -> Result<(), String> {
     let lvl = lvl.clamp(0, 10);
     let pct = direct_master_pct(lvl);
-    amixer_set(&[&format!("{pct}%")])?;
+    if station2() {
+        set_station2_percent(pct)?;
+    } else {
+        amixer_set(&[&format!("{pct}%")])?;
+    }
     save_volume(lvl);
     let now = Instant::now();
     *LIVE_VOL.lock().unwrap() = Some((lvl as f64, now));
@@ -608,6 +664,13 @@ pub fn set_direct_volume(lvl: i64) -> Result<(), String> {
 pub fn set_mute(mute: bool) -> Result<(), String> {
     MUTED.store(mute, Ordering::Release);
     crate::vqe_ctl::set_mute(mute);
+    if station2() {
+        let value = if mute { "mute" } else { "unmute" };
+        if STATION2_CONTROLS.iter().any(|name| set_named(name, value)) {
+            return Ok(());
+        }
+        return Err("amixer не смог изменить громкость Станции 2".into());
+    }
     amixer_set(&[if mute { "mute" } else { "unmute" }])
 }
 
@@ -707,7 +770,8 @@ pub fn parse_volume_command(text: &str) -> Option<VolumeAction> {
 pub fn set_alice_volume(lvl: i64) -> Result<(), String> {
     let lvl = lvl.clamp(0, 10);
     crate::vqe_ctl::set_volume(lvl);
-    if !is_alice_available() {
+    // На Станции 2 Алиса после чужого Digital больше не двигает громкость. Пишем микшер сами.
+    if station2() || !is_alice_available() {
         return set_direct_volume(lvl);
     }
     let start = {
@@ -962,6 +1026,7 @@ pcm.dmix_spk {
         assert_eq!(parse_volume_command("выключи звук"), Some(VolumeAction::Mute(true)));
         assert_eq!(parse_volume_command("включи звук"), Some(VolumeAction::Mute(false)));
         assert_eq!(parse_volume_command("почему громкость такая?"), None);
+        assert_eq!(STATION2_CONTROLS[0], "Digital");
     }
 }
 
