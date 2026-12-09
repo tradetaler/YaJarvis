@@ -47,7 +47,7 @@ impl Ear {
             return None;
         }
         let frame_ms = (pcm.len() * 1000 / RATE).max(1) as u32;
-        let loud = pcm.iter().any(|s| s.unsigned_abs() > 1400);
+        let loud = voiced(pcm);
         for &s in pcm {
             self.buf.push_back(s);
         }
@@ -83,6 +83,14 @@ pub enum Heard {
     Ignore,
     Wake,
     Ask(String),
+    /// Запрос до сервера не дошёл или сервер ответил ошибкой.
+    Fail(String),
+}
+
+fn voiced(pcm: &[i16]) -> bool {
+    // Один громкий щелчок не считается. 800 — речь на уже очищенном микрофоне станции,
+    // 1400 её отсекал и запрос не уходил.
+    pcm.iter().filter(|s| s.unsigned_abs() > 800).count() >= 4
 }
 
 /// `follow` — колонка уже услышала имя и ждёт сам вопрос.
@@ -162,7 +170,7 @@ pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
         Ok(response) => response,
         Err(err) => {
             log::info!("грок: распознавание не ответило: {err}");
-            return Heard::Ignore;
+            return Heard::Fail(err);
         }
     };
     let text = response["text"]
@@ -274,6 +282,26 @@ mod tests {
         }
         let clip = got.expect("фраза обрезана");
         assert!(clip.len() > 3 * RATE, "в распознавание ушло только {} сэмплов", clip.len());
+    }
+
+    #[test]
+    fn quiet_station_speech_is_still_sent() {
+        let mut ear = Ear::default();
+        let now = Instant::now();
+        let frame = vec![900i16; 320];
+        for i in 0..30 {
+            assert!(ear.poll(&frame, now + Duration::from_millis(i * 20)).is_none());
+        }
+        let mut got = None;
+        for i in 0..30 {
+            if let Some(clip) = ear.poll(&[0; 320], now + Duration::from_millis(600 + i * 20)) {
+                got = Some(clip);
+                break;
+            }
+        }
+        assert!(got.is_some(), "речь тише 1400 не ушла на сервер");
+        assert!(!voiced(&[300; 320]));
+        assert!(voiced(&[900; 320]));
     }
 
     #[test]

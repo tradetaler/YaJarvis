@@ -1304,6 +1304,10 @@ impl Engine {
                             let key = e.store.with(|s| s.grok_key.clone());
                             let eng = e.clone();
                             let follow = e.grok_follow_open();
+                            log::info!(
+                                "грок: {:.1} с речи на распознавание",
+                                clip.len() as f32 / RATE as f32
+                            );
                             e.rt.spawn(async move {
                                 match crate::grok_wake::hear(&host, &key, &clip, follow).await {
                                     crate::grok_wake::Heard::Wake => eng.arm_grok_follow(),
@@ -1315,6 +1319,12 @@ impl Engine {
                                         eng.leds.set(Mode::Thinking);
                                         log::info!("грок: вопрос «{q}»");
                                         let _ = eng.text_turn(q, true).await;
+                                    }
+                                    crate::grok_wake::Heard::Fail(err) => {
+                                        eng.journal.fail(&format!("Грок не распознал: {err}"));
+                                        if !eng.grok_follow_open() && !eng.talking() && !eng.saying.load(Ordering::Relaxed) {
+                                            eng.leds.set(Mode::Off);
+                                        }
                                     }
                                     crate::grok_wake::Heard::Ignore => {
                                         if !eng.grok_follow_open() && !eng.talking() && !eng.saying.load(Ordering::Relaxed) {
@@ -1331,9 +1341,12 @@ impl Engine {
                         e.noise.lock().unwrap().observe(&raw);
                     }
                     if hit {
-                        // Эхо ответа часто похоже на «Джарвис». Пока колонка говорит, сбрасываем
-                        // срабатывание и не трогаем плеер, иначе чтение из чата обрывается и загорается кольцо.
-                        if accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing()) {
+                        // Модель слова знает только «Джарвис» и на шуме занимает микрофон:
+                        // пока она «слушает», фраза на сервер не уходит, а кольцо краснеет.
+                        let grok = e.store.with(|s| s.active_profile().engine == "grok");
+                        if grok {
+                            det.reset();
+                        } else if accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing()) {
                             let p = det.wake_prob();
                             det.reset();
                             e.trigger("слово", p);
@@ -1591,10 +1604,16 @@ impl Engine {
                 let _ = self.rt.block_on(self.clone().text_turn(q, true));
             }
             crate::grok_wake::Heard::Wake => self.arm_grok_follow(),
+            crate::grok_wake::Heard::Fail(err) => {
+                log::info!("грок: {err}");
+                self.journal.fail(&format!("Грок не распознал: {err}"));
+                if !self.grok_follow_open() {
+                    self.leds.set(Mode::Off);
+                }
+            }
             crate::grok_wake::Heard::Ignore => {
                 log::info!("грок: фразу не разобрал");
                 self.journal.fail("Грок не разобрал фразу");
-                self.leds.flash_error();
                 if !self.grok_follow_open() {
                     self.leds.set(Mode::Off);
                 }
