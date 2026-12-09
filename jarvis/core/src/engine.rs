@@ -1696,6 +1696,12 @@ impl Engine {
         target: Option<crate::plugins::wake_access::Target>) {
         if source == "слово" && self.recording_word.load(Ordering::Acquire) { return; }
         if self.dismiss_timer(source) { return; }
+        if self.mic.is_muted() {
+            log::info!("грок: микрофон был выключен в программе — включаю");
+            self.mic.set_muted(false);
+            self.leds.set_muted(false);
+            let _ = crate::speakervol::set_mute(false);
+        }
         let (clip, wake_at) = {
             let mut st = self.st.lock().unwrap();
             if st.busy || st.last_wake.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {

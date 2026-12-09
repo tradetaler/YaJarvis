@@ -42,6 +42,7 @@ export async function readJournal(signal) {
   journal = data.items || [];
   S.speaker.mic = data.mic;
   S.speaker.mic_why = data.mic_why || "";
+  S.speaker.muted = !!data.muted;
   S.speaker.talking = data.talking;
   S.speaker.phase = data.phase || "";
   if (data.volume >= 0) S.speaker.volume = data.volume;
@@ -57,6 +58,7 @@ export async function readJournal(signal) {
 export function speakerState() {
   const sp = S.speaker, word = S.settings.wake_word || "Грок";
   if (sp.talking) return { ring: "talk", title: "Идёт разговор", text: "Говорите — пока разговор открыт, звать по имени не нужно" };
+  if (sp.muted) return { ring: "mute", title: "Микрофон выключен", text: "Наверху колонки горит красная кнопка. Нажмите её один раз — красный погаснет, и Грок снова услышит." };
   if (!sp.mic) return { ring: "off", title: "Микрофон не подключён", text: sp.mic_why ? `Колонка не присылает звук: ${sp.mic_why}. Подробности — в «Журнале».` : "Колонка не присылает звук. Проверьте, что она включена и установка завершилась." };
   if (sp.wake_model && S.settings.wake_enabled) return { ring: "idle", title: `Жду фразу «${word}»`, text: `Скажите «${word}, …» или нажмите «Поговорить»` };
   return { ring: "mute", title: "Жду кнопку «Поговорить»", text: S.settings.wake_enabled ? `Модель для «${word}» ещё не установлена` : `Отклик на «${word}» выключен` };

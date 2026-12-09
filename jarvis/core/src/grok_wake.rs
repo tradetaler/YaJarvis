@@ -146,6 +146,12 @@ pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
     }
     if speech.len() < RATE / 5 {
         log::info!("грок: микрофон тихий, пик {peak}");
+        if peak == 0 {
+            return Heard::Fail(
+                "микрофон выключен. Наверху колонки горит красная кнопка — нажмите её один раз, красный погаснет"
+                    .into(),
+            );
+        }
         return Heard::Fail(format!("микрофон тихий, пик {peak}"));
     }
     let audio = B64.encode(wav_bytes(&speech));
