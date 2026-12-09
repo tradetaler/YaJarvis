@@ -143,6 +143,15 @@ impl Provider {
             #[cfg(feature="elevenlabs")]
             ("elevenlabs","voices")=>client.get(self.base.join("v2/voices").unwrap()).query(&[("page_size","100")]),
             #[cfg(feature="grok")]
+            ("grok","tts")=>{
+                binary=true;
+                let mut body=params["body"].clone();
+                if !body["output_format"].is_object(){
+                    body["output_format"]=json!({"codec":"pcm","sample_rate":24000});
+                }
+                client.post(self.base.join("v1/tts").unwrap()).json(&body)
+            },
+            #[cfg(feature="grok")]
             ("grok","stt")=>{
                 let data=STANDARD.decode(params["audio"].as_str().unwrap_or("")).map_err(|_|"Неверный звук STT")?;
                 if data.len()>8*1024*1024 || data.is_empty(){return Err("Звук STT: от 1 байта до 8 МБ".into());}

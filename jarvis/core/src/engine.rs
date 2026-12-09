@@ -1569,8 +1569,14 @@ impl Engine {
 
     /// Слово уже зажгло кольцо. Дослушиваем фразу в hold и отвечаем текстом,
     /// тем же путём, что и чат. Живой сокет на Станции 2 звук не отдаёт.
-    fn grok_spoken_turn(self: &Arc<Self>) -> Option<crate::voice_error::VoiceFailure> {
-        let pcm = self.take_question_audio();
+    fn grok_spoken_turn(self: &Arc<Self>, preroll: Vec<i16>) -> Option<crate::voice_error::VoiceFailure> {
+        let extra = self.take_question_audio();
+        let mut pcm = if preroll.len() > RATE * 3 {
+            preroll[preroll.len() - RATE * 3..].to_vec()
+        } else {
+            preroll
+        };
+        pcm.extend(extra);
         if pcm.len() < RATE / 4 {
             log::info!("грок: после слова речи нет — гашу кольцо");
             self.leds.set(Mode::Off);
@@ -1586,7 +1592,9 @@ impl Engine {
             }
             crate::grok_wake::Heard::Wake => self.arm_grok_follow(),
             crate::grok_wake::Heard::Ignore => {
-                log::info!("грок: фраза без вопроса");
+                log::info!("грок: фразу не разобрал");
+                self.journal.fail("Грок не разобрал фразу");
+                self.leds.flash_error();
                 if !self.grok_follow_open() {
                     self.leds.set(Mode::Off);
                 }
@@ -2167,7 +2175,7 @@ impl Engine {
             }
         }
         if p.engine == "grok" {
-            return self.grok_spoken_turn();
+            return self.grok_spoken_turn(clip);
         }
         {
             let t = self.tools.clone();
@@ -3272,6 +3280,10 @@ impl Engine {
             self.play_cached_say(&sample, epoch)?;
             return Ok(true);
         }
+        if p.engine == "grok" {
+            self.say_grok_file(&s, &p, text, epoch)?;
+            return Ok(false);
+        }
         if p.is_classic() && p.effective_tts_engine() == "none" {
             let ok = !text.starts_with("Не ") && !text.starts_with("Локальный режим") && !text.starts_with("Ошибка");
             self.earcon(ok);
@@ -3296,6 +3308,69 @@ impl Engine {
             }
         }
         Ok(false)
+    }
+
+    fn say_grok_file(&self, s: &Settings, p: &Profile, text: &str, epoch: u64) -> Result<(), String> {
+        let key = s.grok_key.clone();
+        if key.trim().is_empty() {
+            return Err("Нет ключа Grok".into());
+        }
+        let voice = crate::grok_wake::tts_voice(&p.voice);
+        let spoken: String = text.chars().take(4000).collect();
+        let body = serde_json::json!({
+            "text": spoken,
+            "voice_id": voice,
+            "language": "ru",
+            "output_format": {"codec": "pcm", "sample_rate": 24000}
+        });
+        let host = self.host.clone();
+        let value = self.rt.block_on(async move {
+            host.provider("grok")?.request(
+                "grok",
+                serde_json::json!({"op": "tts", "key": key, "body": body}),
+                Duration::from_secs(60),
+            )
+            .await
+        })?;
+        let b64 = value["audio"].as_str().ok_or("Нет голоса Grok")?;
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|_| "Неверный голос Grok".to_string())?;
+        if bytes.len() < 2 || bytes.len() % 2 != 0 {
+            return Err("Пустой голос Grok".into());
+        }
+        let pcm: Vec<i16> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        self.play_pcm_whole(&pcm, 24_000, epoch)
+    }
+
+    fn play_pcm_whole(&self, pcm: &[i16], rate: usize, epoch: u64) -> Result<(), String> {
+        if self.speech_epoch.load(Ordering::SeqCst) != epoch {
+            return Err(INTERRUPTED.into());
+        }
+        self.player.start(rate).map_err(|e| e.to_string())?;
+        self.leds.set(Mode::Speaking);
+        let chunk = (rate / 25).max(1);
+        for piece in pcm.chunks(chunk) {
+            if self.speech_epoch.load(Ordering::SeqCst) != epoch {
+                self.player.stop(true);
+                return Err(INTERRUPTED.into());
+            }
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                if self.player.write(piece).is_ok() {
+                    break;
+                }
+                if !self.player.playing() || Instant::now() >= deadline {
+                    self.player.stop(true);
+                    return Err("динамик не принял голос".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let tail = Duration::from_secs((pcm.len() / rate.max(1)) as u64 + 4);
+        self.player.finish(tail);
+        Ok(())
     }
 
     /// Произнести готовый текст голосом активного ассистента: отдельный короткий звонок, где модель

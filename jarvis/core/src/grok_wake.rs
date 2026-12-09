@@ -119,6 +119,22 @@ pub fn utterance_done(started: bool, quiet_for: Duration, waited: Duration) -> b
     !started && waited >= Duration::from_millis(2200)
 }
 
+/// Голос готового файла. Неизвестное имя из других провайдеров заменяется на ara.
+pub fn tts_voice(voice: &str) -> &'static str {
+    match voice.trim().to_ascii_lowercase().as_str() {
+        "eve" => "eve",
+        "ara" => "ara",
+        "leo" => "leo",
+        "rex" => "rex",
+        "sal" => "sal",
+        "luna" => "luna",
+        "iris" => "iris",
+        "carina" => "carina",
+        "zagan" => "zagan",
+        _ => "ara",
+    }
+}
+
 pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
     if key.is_empty() || pcm.len() < RATE / 5 {
         return Heard::Ignore;
@@ -209,6 +225,14 @@ mod tests {
             other => panic!("не продолжение: {other:?}"),
         }
         assert!(matches!(interpret("который час", false), Heard::Ignore));
+    }
+
+    #[test]
+    fn unknown_voice_falls_back_to_ara() {
+        assert_eq!(tts_voice("Ara"), "ara");
+        assert_eq!(tts_voice("alloy"), "ara");
+        assert_eq!(tts_voice("eve"), "eve");
+        assert_eq!(tts_voice(""), "ara");
     }
 
     #[test]
