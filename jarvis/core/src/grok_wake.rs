@@ -42,12 +42,13 @@ impl Ear {
     }
 
     /// Конец короткой фразы. None — ещё рано или это уже не слово, а речь.
-    pub fn poll(&mut self, pcm: &[i16], now: Instant) -> Option<Vec<i16>> {
+    /// `loud` — кадр уже признан речью адаптивным детектором. Абсолютный порог на станции
+    /// не подходит: после VQE голос тише 800 и до сервера не доходил.
+    pub fn poll(&mut self, pcm: &[i16], now: Instant, loud: bool) -> Option<Vec<i16>> {
         if now < self.busy_until {
             return None;
         }
         let frame_ms = (pcm.len() * 1000 / RATE).max(1) as u32;
-        let loud = voiced(pcm);
         for &s in pcm {
             self.buf.push_back(s);
         }
@@ -85,12 +86,6 @@ pub enum Heard {
     Ask(String),
     /// Запрос до сервера не дошёл или сервер ответил ошибкой.
     Fail(String),
-}
-
-fn voiced(pcm: &[i16]) -> bool {
-    // Один громкий щелчок не считается. 800 — речь на уже очищенном микрофоне станции,
-    // 1400 её отсекал и запрос не уходил.
-    pcm.iter().filter(|s| s.unsigned_abs() > 800).count() >= 4
 }
 
 /// `follow` — колонка уже услышала имя и ждёт сам вопрос.
@@ -249,10 +244,10 @@ mod tests {
         let now = Instant::now();
         let noise = vec![300i16; 320];
         for i in 0..100 {
-            assert!(ear.poll(&noise, now + Duration::from_millis(i * 20)).is_none());
+            assert!(ear.poll(&noise, now + Duration::from_millis(i * 20), false).is_none());
         }
         for i in 0..40 {
-            assert!(ear.poll(&[0; 320], now + Duration::from_millis(2000 + i * 20)).is_none());
+            assert!(ear.poll(&[0; 320], now + Duration::from_millis(2000 + i * 20), false).is_none());
         }
     }
 
@@ -271,11 +266,11 @@ mod tests {
         let now = Instant::now();
         let frame = vec![4000i16; 320];
         for i in 0..200 {
-            assert!(ear.poll(&frame, now + Duration::from_millis(i * 20)).is_none());
+            assert!(ear.poll(&frame, now + Duration::from_millis(i * 20), true).is_none());
         }
         let mut got = None;
         for i in 0..40 {
-            if let Some(clip) = ear.poll(&[0; 320], now + Duration::from_millis(4000 + i * 20)) {
+            if let Some(clip) = ear.poll(&[0; 320], now + Duration::from_millis(4000 + i * 20), false) {
                 got = Some(clip);
                 break;
             }
@@ -288,20 +283,18 @@ mod tests {
     fn quiet_station_speech_is_still_sent() {
         let mut ear = Ear::default();
         let now = Instant::now();
-        let frame = vec![900i16; 320];
+        let frame = vec![80i16; 320];
         for i in 0..30 {
-            assert!(ear.poll(&frame, now + Duration::from_millis(i * 20)).is_none());
+            assert!(ear.poll(&frame, now + Duration::from_millis(i * 20), true).is_none());
         }
         let mut got = None;
         for i in 0..30 {
-            if let Some(clip) = ear.poll(&[0; 320], now + Duration::from_millis(600 + i * 20)) {
+            if let Some(clip) = ear.poll(&[0; 320], now + Duration::from_millis(600 + i * 20), false) {
                 got = Some(clip);
                 break;
             }
         }
-        assert!(got.is_some(), "речь тише 1400 не ушла на сервер");
-        assert!(!voiced(&[300; 320]));
-        assert!(voiced(&[900; 320]));
+        assert!(got.is_some(), "тихая речь станции не ушла на сервер");
     }
 
     #[test]

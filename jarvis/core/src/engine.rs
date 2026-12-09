@@ -1298,8 +1298,10 @@ impl Engine {
                         grok_ear.reset();
                         continue;
                     }
-                    if live.is_none() && !e.saying.load(Ordering::Relaxed) && !e.player.playing() && e.store.wake_enabled() {
-                        if let Some(clip) = grok_ear.poll(&raw, Instant::now()) {
+                    // Не глушим ухо, пока колонка сама говорит: VQE уже убрал эхо,
+                    // а пользователь как раз говорит, когда кольцо горит.
+                    if live.is_none() && e.store.wake_enabled() {
+                        if let Some(clip) = grok_ear.poll(&raw, Instant::now(), heard) {
                             let host = e.host.clone();
                             let key = e.store.with(|s| s.grok_key.clone());
                             let eng = e.clone();
@@ -1312,7 +1314,16 @@ impl Engine {
                                 match crate::grok_wake::hear(&host, &key, &clip, follow).await {
                                     crate::grok_wake::Heard::Wake => eng.arm_grok_follow(),
                                     crate::grok_wake::Heard::Ask(q) => {
-                                        if eng.talking() {
+                                        if eng.actively_talking() {
+                                            return;
+                                        }
+                                        for _ in 0..80 {
+                                            if !eng.saying.load(Ordering::Relaxed) && !eng.player.playing() {
+                                                break;
+                                            }
+                                            tokio::time::sleep(Duration::from_millis(100)).await;
+                                        }
+                                        if eng.actively_talking() {
                                             return;
                                         }
                                         eng.clear_grok_follow();
@@ -1341,12 +1352,9 @@ impl Engine {
                         e.noise.lock().unwrap().observe(&raw);
                     }
                     if hit {
-                        // Модель слова знает только «Джарвис» и на шуме занимает микрофон:
-                        // пока она «слушает», фраза на сервер не уходит, а кольцо краснеет.
-                        let grok = e.store.with(|s| s.active_profile().engine == "grok");
-                        if grok {
-                            det.reset();
-                        } else if accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing()) {
+                        // Эхо ответа часто похоже на «Джарвис». Пока колонка говорит, сбрасываем
+                        // срабатывание и не трогаем плеер, иначе чтение из чата обрывается.
+                        if accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing()) {
                             let p = det.wake_prob();
                             det.reset();
                             e.trigger("слово", p);
@@ -1566,12 +1574,18 @@ impl Engine {
     }
 
     fn arm_grok_follow(&self) {
+        self.arm_follow(true);
+    }
+
+    fn arm_follow(&self, reset_ear: bool) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         self.grok_follow.store(now.saturating_add(8_000), Ordering::Release);
-        self.grok_ear_reset.store(true, Ordering::Release);
+        if reset_ear {
+            self.grok_ear_reset.store(true, Ordering::Release);
+        }
         self.leds.set(Mode::Listening);
         log::info!("грок: слушаю вопрос");
     }
@@ -3389,6 +3403,11 @@ impl Engine {
         }
         let tail = Duration::from_secs((pcm.len() / rate.max(1)) as u64 + 4);
         self.player.finish(tail);
+        if self.speech_epoch.load(Ordering::SeqCst) == epoch {
+            self.arm_follow(false);
+        } else {
+            self.leds.set(Mode::Off);
+        }
         Ok(())
     }
 
