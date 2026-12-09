@@ -536,13 +536,18 @@ async fn run(f: Flags, store: settings::Store) {
         buttons::watch_actions(move |act| match act {
             buttons::ButtonAction::PasswordReset => web::buttons_reset(&app),
             buttons::ButtonAction::MuteToggle => {
+                // На Станции 2 эта кнопка сама снимает питание с микрофонов.
+                // Если ещё и в программе выключить звук, одно нажатие включает
+                // микрофоны для Алисы и одновременно зануляет их для Грока.
                 if app.engine.dismiss_timer("кнопка") {
                     return;
                 }
-                let muted = !app.engine.mic.is_muted();
-                app.engine.mic.set_muted(muted);
-                app.engine.leds.set_muted(muted);
-                let _ = speakervol::set_mute(muted);
+                if app.engine.mic.is_muted() || crate::speakervol::is_muted() {
+                    log::info!("кнопка микрофона: возвращаю звук программе");
+                    app.engine.mic.set_muted(false);
+                    app.engine.leds.set_muted(false);
+                    let _ = speakervol::set_mute(false);
+                }
             }
             buttons::ButtonAction::PlayPause => {
                 if app.engine.dismiss_timer("кнопка") {
