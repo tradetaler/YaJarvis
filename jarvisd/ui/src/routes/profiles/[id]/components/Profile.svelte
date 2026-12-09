@@ -145,7 +145,7 @@
   <button class="btn primary" type="button" id="p-save" disabled={Boolean(working)} onclick={save}>{isNew ? "Создать" : "Сохранить"}</button>
   {#if !isNew && !active}
     <button class="btn" type="button" id="p-activate" disabled={Boolean(working)} onclick={activate}
-      data-tip="Этот ассистент будет отвечать на «Джарвис»">Сделать активным</button>
+      data-tip="Этот ассистент будет отвечать на «Грок»">Сделать активным</button>
     <button class="btn ghost danger" type="button" id="p-del" disabled={Boolean(working)} onclick={remove}>Удалить</button>
   {/if}
   <span class="dirty" class:hidden={!dirty} id="dirty">есть несохранённые изменения</span>

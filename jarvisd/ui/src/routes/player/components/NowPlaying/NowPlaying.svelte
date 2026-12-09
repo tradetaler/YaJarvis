@@ -39,7 +39,7 @@
   let source = $derived(yandex ? "Яндекс Музыка" : state?.source_name || (isYoutube ? "YouTube" : state.source));
   let playback = $derived(active ? (state.paused ? "paused" : "playing") : state?.loading ? "loading" : "idle");
   let title = $derived(active ? track.Title || "…" : playback === "loading" ? "Ищу и включаю…" : "Ничего не играет");
-  let artist = $derived(active ? track.Author || source : "Скажите «Джарвис, включи с ютуба …» или попросите Алису");
+  let artist = $derived(active ? track.Author || source : "Скажите «Грок, включи с ютуба …» или попросите Алису");
   let kicker = $derived(active ? source + (state.paused ? " · пауза" : "") : playback === "loading" ? `${state?.source_name || "YouTube"} · загрузка` : "Тишина");
   let image = $derived(active ? artOf(track, true, state) : "");
   let fallback = $derived(active ? artOf(track, false, state) : "");
@@ -133,7 +133,7 @@
       {/key}
       {#if active}
         <div class={styles.chips}>
-          <span class="chip">{yandex ? "через Алису" : "через Джарвиса"}</span>
+          <span class="chip">{yandex ? "через Алису" : "через Грока"}</span>
           {#if state.album}<span class="chip">Альбом «{state.album}»</span>{/if}
           {#if !yandex && state.radio}<span class="chip">радио</span>{/if}
           {#if !yandex && state.repeat}<span class="chip">повтор</span>{/if}

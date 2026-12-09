@@ -109,7 +109,7 @@ impl Journal {
 
     /// Ошибка без разговора (нет ключа и т. п.).
     pub fn fail(&self, msg: &str) {
-        let id = self.new_turn("Джарвис", "");
+        let id = self.new_turn("Грок", "");
         self.update(id, |t| t.error = msg.into());
         log::info!("{msg}");
     }

@@ -231,7 +231,7 @@
     </div>
     <div class="wz-body" class:hidden={serviceId}>
       {#if step === 0}
-        <div class="wz-hero"><span class="orb big" data-s="idle"><i></i></span><h1>Привет! Я Джарвис</h1>
+        <div class="wz-hero"><span class="orb big" data-s="idle"><i></i></span><h1>Привет! Я Грок</h1>
           <p>Голосовые движки (ChatGPT, Gemini, OpenAI, Grok, ElevenLabs) уже в ядре. Ниже при желании можно добавить музыку, умный дом, VPN или свои команды.</p>
         </div>
       {:else if step === 1}
@@ -287,7 +287,7 @@
             {/each}
           </div>
         {:else}
-          <p class="muted">Подключения можно добавить позже. Чтобы Джарвис отвечал голосом, настройте один из голосовых движков.</p>
+          <p class="muted">Подключения можно добавить позже. Чтобы Грок отвечал голосом, настройте один из голосовых движков.</p>
         {/if}
         {#if configuration.voices.length}
           <div class="f"><label for="wz-voice">Кто будет отвечать</label>
@@ -298,7 +298,7 @@
         {/if}
       {:else}
         <div class="wz-hero"><span class="orb big" data-s="idle"><i></i></span><h1>Готово</h1>
-          <p>Если настроили голосовой движок, скажите <b>«Джарвис, привет»</b>. Добавить и удалить плагины можно в «Подключениях».</p>
+          <p>Если настроили голосовой движок, скажите <b>«Грок, привет»</b>. Добавить и удалить плагины можно в «Подключениях».</p>
           <a class="btn" href="https://github.com/newfpv/YaJarvis" target="_blank" rel="noopener noreferrer">{@html icon("ext")}Поставить звезду на GitHub</a>
           <p class="muted">Мастер можно открыть снова в разделе «Безопасность».</p>
         </div>

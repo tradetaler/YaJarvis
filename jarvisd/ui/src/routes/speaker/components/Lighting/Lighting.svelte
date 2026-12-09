@@ -8,7 +8,7 @@
     ["bluetooth", "Bluetooth"],
   ];
   const styleOptions = [
-    ["builtin", "Джарвис"],
+    ["builtin", "Грок"],
     ["system", "Системные (свой цвет)"],
     ["native", "Как у Алисы"],
   ];
@@ -264,7 +264,7 @@
     <label class="sw">
       <input type="checkbox" checked={enabled} disabled={saving} onchange={changeEnabled}>
       <span class="tr"></span>
-      Подсвечивать кольцо, когда говорит Джарвис
+      Подсвечивать кольцо, когда говорит Грок
     </label>
     <div class={styles.lab}>
       <div class={styles.wheel}>
@@ -297,7 +297,7 @@
               Найдены системные паттерны: {ledPatterns.names.join(", ")}.
               {#if style === "native"}Используются оригинальные цвета и кадры прошивки.
               {:else if style === "system"}Форма волн берётся из прошивки в ваших цветах.
-              {:else}Плавная встроенная математическая анимация Джарвиса.{/if}
+              {:else}Плавная встроенная математическая анимация Грока.{/if}
             </small>
           {:else}
             <small class="muted">
@@ -341,5 +341,5 @@
     </div>
   </div>
 {:else}
-  <p class="note">У этой колонки нет подсветки, которой может управлять Джарвис.</p>
+  <p class="note">У этой колонки нет подсветки, которой может управлять Грок.</p>
 {/if}

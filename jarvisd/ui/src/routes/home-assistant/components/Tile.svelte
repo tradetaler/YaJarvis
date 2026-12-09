@@ -67,7 +67,7 @@
       {#if cat === "light" && kindOf(e) === "main_light"}<span class="tag main">основной свет</span>{/if}
       {#if renamed}<span class="tag">своё имя</span>{/if}
       {#if e.room}<span class="tag">комната вручную</span>{/if}
-      {#if e.excluded}<span class="tag warn">{@html svg("eyeOff", "ti")}Джарвис не видит</span>{/if}
+      {#if e.excluded}<span class="tag warn">{@html svg("eyeOff", "ti")}Грок не видит</span>{/if}
     </div>
   {/if}
 </div>

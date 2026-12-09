@@ -518,7 +518,7 @@
     {#if ready && gemini}
       <div class="row">
         <div class="f half">
-          <label for="p-voice-fallback">Голос на Gemini 3.x и 2.5 {@html tip("Когда у Gemini 4 Live кончится лимит, Джарвис перейдёт на следующую отмеченную модель и будет говорить этим голосом. Русские голоса там не работают.")}</label>
+          <label for="p-voice-fallback">Голос на Gemini 3.x и 2.5 {@html tip("Когда у Gemini 4 Live кончится лимит, Грок перейдёт на следующую отмеченную модель и будет говорить этим голосом. Русские голоса там не работают.")}</label>
           <select id="p-voice-fallback" value={draft.voiceFallback || ""} onchange={(event) => chooseFallback(event.currentTarget.value)}>
             <option value="">{isCatalogVoice(draft.voice) ? `Похожий на основной (${fallbackVoice})` : "Тот же, что основной"}</option>
             {#each fallbackVoices as item (item.ID)}
@@ -541,7 +541,7 @@
     {#if profileId && ready && !noneTts && wake}
       {@const missingWake = Math.max(0, (wake.total || 12) - (wake.ready || 0))}
       <div class="f">
-        <span class="lbl">Быстрый отклик {@html tip("Сразу после «Джарвис» колонка говорит «слушаю», «угу» или другую короткую фразу этим голосом, пока подключается движок. Фразы генерируются один раз и лежат на колонке.")}</span>
+        <span class="lbl">Быстрый отклик {@html tip("Сразу после «Грок» колонка говорит «слушаю», «угу» или другую короткую фразу этим голосом, пока подключается движок. Фразы генерируются один раз и лежат на колонке.")}</span>
         <div class="{styles.wake}">
           <span>
             {#if wake.running}
@@ -610,7 +610,7 @@
       </form>
     </details>
     <div class="f">
-      <label for="p-vol">Громкость голоса {@html tip("Насколько голос Джарвиса громче или тише остального звука колонки. Общая громкость колонки — на главной: голос меняется вместе с ней мягче. Голосом: «Джарвис, громче/тише».")}<b id="p-vol-v" class="val">{draft.volume}%</b></label>
+      <label for="p-vol">Громкость голоса {@html tip("Насколько голос Грока громче или тише остального звука колонки. Общая громкость колонки — на главной: голос меняется вместе с ней мягче. Голосом: «Грок, громче/тише».")}<b id="p-vol-v" class="val">{draft.volume}%</b></label>
       <input type="range" id="p-vol" min="10" max="100" step="5" value={draft.volume} oninput={changeVolume}>
       {#if initial.elevenOutput}
         <label class="sw">

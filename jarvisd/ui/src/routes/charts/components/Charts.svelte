@@ -13,7 +13,7 @@
     { key: "mem", title: "Память занята", unit: "МБ" },
     { key: "wifi", title: "Сигнал Wi-Fi", unit: "дБм", subtitle: "ближе к нулю — лучше", zeroIsMissing: true },
     { key: "disk", title: "Свободно на /data", unit: "МБ", subtitle: "меньше 5 МБ — обновления могут не встать" },
-    { key: "me", title: "Сам Джарвис", unit: "%", subtitle: "сколько процессора колонки занимает Джарвис", scale: percentScale, skipFirst: true },
+    { key: "me", title: "Сам Грок", unit: "%", subtitle: "сколько процессора колонки занимает Грок", scale: percentScale, skipFirst: true },
   ];
 
   let selectedRange = 3600;
@@ -85,7 +85,7 @@
 <header class="ph ph-row">
   <div>
     <h1>Графики</h1>
-    <p class="sub">Раз в 15 секунд за последние сутки. История живёт в памяти колонки и начинается заново после перезапуска Джарвиса</p>
+    <p class="sub">Раз в 15 секунд за последние сутки. История живёт в памяти колонки и начинается заново после перезапуска Грока</p>
   </div>
   <div class="seg" role="group" aria-label="Период графиков">
     {#each ranges as [seconds, label] (seconds)}

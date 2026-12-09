@@ -16,18 +16,18 @@ export function readMetrics(system = {}, points) {
       id: "mem", label: "Память", value: mem_total_mb ? used : null, unit: `из ${mem_total_mb} МБ`,
       fraction: used / (mem_total_mb || 1), description: mem_total_mb ? `свободно ${mem_avail_mb} МБ` : "",
       series: points.map((p) => p.mem),
-      tip: "Сколько оперативной памяти колонки занято. Джарвис занимает около 25 МБ.",
+      tip: "Сколько оперативной памяти колонки занято. Грок занимает около 25 МБ.",
     },
     {
       id: "cpu", label: "Процессор", value: cpu, unit: "%",
-      fraction: (cpu || 0) / 100, description: jarvisCpu != null ? `из них Джарвис — ${jarvisCpu}%` : "все ядра колонки",
+      fraction: (cpu || 0) / 100, description: jarvisCpu != null ? `из них Грок — ${jarvisCpu}%` : "все ядра колонки",
       series: points.slice(1).map((p) => p.cpu), level: cpu > 85 ? "warn" : "",
     },
     {
       id: "wifi", label: "Wi-Fi", value: wifi, unit: "дБм", description: signal,
       fraction: wifi == null ? 0 : (wifi + 90) / 60, series: points.map((p) => p.wifi || null),
       level: wifi < -70 ? "warn" : "",
-      tip: "Уровень сигнала: от −30 до −60 дБм — отлично, до −70 — нормально, ниже — связь может рваться, и Джарвис будет отвечать с задержкой.",
+      tip: "Уровень сигнала: от −30 до −60 дБм — отлично, до −70 — нормально, ниже — связь может рваться, и Грок будет отвечать с задержкой.",
     },
   ];
 }

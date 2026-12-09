@@ -95,7 +95,7 @@
   }
 
   function forgetSelected() {
-    if (selected.size && confirm(`Удалить выбранные реплики (${selected.size})? Джарвис их больше не вспомнит.`)) {
+    if (selected.size && confirm(`Удалить выбранные реплики (${selected.size})? Грок их больше не вспомнит.`)) {
       forget([...selected]);
     }
   }
@@ -105,7 +105,7 @@
   <div class={sectionStyles.heading}>
     <div>
       <h2 id="memory-archive-title">{@html icon("voice")}Архив разговоров</h2>
-      <p class="muted">Дословно, последние 5000 реплик. На «как я рассказывал» Джарвис ищет здесь сам</p>
+      <p class="muted">Дословно, последние 5000 реплик. На «как я рассказывал» Грок ищет здесь сам</p>
     </div>
   </div>
   <div class={styles.tools}>
@@ -134,7 +134,7 @@
           <div class={styles.messages}>
             <small>{timeFormat.format(turn.ts * 1000)}</small>
             {#if turn.user}<p class={styles.user}><b>Вы</b><span>{turn.user}</span></p>{/if}
-            {#if turn.bot}<p><b>{event ? "Событие" : "Джарвис"}</b><span>{event ? turn.bot.slice(1, -1) : turn.bot}</span></p>{/if}
+            {#if turn.bot}<p><b>{event ? "Событие" : "Грок"}</b><span>{event ? turn.bot.slice(1, -1) : turn.bot}</span></p>{/if}
           </div>
           <button class="ib danger" type="button" aria-label="Удалить реплику" disabled={busy}
             onclick={() => forget([turn.n])}>{@html icon("trash")}</button>

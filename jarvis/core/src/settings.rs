@@ -1127,6 +1127,38 @@ fn migrate(s: &mut Settings) -> bool {
         s.vol_scale = 2;
         dirty = true;
     }
+    if rename_jarvis(s) {
+        dirty = true;
+    }
+    dirty
+}
+
+/// Старые настройки звали помощника Джарвисом. На колонке остаётся только имя Грок.
+fn rename_jarvis(s: &mut Settings) -> bool {
+    let mut dirty = false;
+    let fix = |t: &mut String| {
+        if t.contains("Джарвис") || t.contains("джарвис") {
+            *t = t.replace("Джарвис", "Грок").replace("джарвис", "грок");
+            true
+        } else {
+            false
+        }
+    };
+    for p in &mut s.prompts {
+        if p.id == "jarvis" || p.name == "Джарвис" || p.name == "Грок" {
+            dirty |= fix(&mut p.text);
+        }
+        if p.name == "Джарвис" {
+            p.name = "Грок".into();
+            dirty = true;
+        }
+    }
+    for p in &mut s.profiles {
+        if p.name == "Джарвис" {
+            p.name = "Грок".into();
+            dirty = true;
+        }
+    }
     dirty
 }
 
@@ -1250,6 +1282,19 @@ mod tests {
         let mut s: Settings = serde_json::from_str(r#"{"volume":80,"profiles":[{"id":"p1","volume":60}],"active":"p1","night":{"voice":20}}"#).unwrap();
         assert!(migrate(&mut s));
         assert_eq!((s.volume, s.profiles[0].volume, s.night.voice, s.vol_scale), (40, 30, 10, 2));
+    }
+
+    #[test]
+    fn old_jarvis_name_becomes_grok() {
+        let mut s = Settings::default();
+        s.prompts[0].text = "Ты — Джарвис. Откликаешься только на джарвис.".into();
+        s.prompts[0].name = "Джарвис".into();
+        s.profiles[0].name = "Джарвис".into();
+        assert!(rename_jarvis(&mut s));
+        assert_eq!(s.prompts[0].name, "Грок");
+        assert_eq!(s.profiles[0].name, "Грок");
+        assert_eq!(s.prompts[0].text, "Ты — Грок. Откликаешься только на грок.");
+        assert!(!rename_jarvis(&mut s));
     }
 
     #[test]

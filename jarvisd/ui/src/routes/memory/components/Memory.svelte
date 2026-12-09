@@ -88,7 +88,7 @@
 
   function addFact(event) {
     event.preventDefault();
-    if (!newFact.trim()) return toast("Напишите, что Джарвису стоит знать", true);
+    if (!newFact.trim()) return toast("Напишите, что Гроку стоит знать", true);
     saveFacts([...facts, newFact], "Запомнил", () => newFact = "");
   }
 
@@ -113,7 +113,7 @@
 
   function deleteMonth(event, month) {
     event.preventDefault();
-    if (!confirm("Удалить этот месяц из летописи? Джарвис забудет, о чём тогда говорили.")) return;
+    if (!confirm("Удалить этот месяц из летописи? Грок забудет, о чём тогда говорили.")) return;
     save("/api/memory/month", { month, text: "" }, "Месяц удалён");
   }
 
@@ -132,7 +132,7 @@
     const input = event.currentTarget;
     const off = !input.checked;
     input.checked = !settings.off;
-    changeSettings({ off }, off ? "Память выключена — каждый разговор с чистого листа" : "Джарвис снова запоминает разговоры");
+    changeSettings({ off }, off ? "Память выключена — каждый разговор с чистого листа" : "Грок снова запоминает разговоры");
   }
 
   function changeProvider(event) {
@@ -169,8 +169,8 @@
 
   function resetChat(all) {
     const prompt = all
-      ? "Стереть всю память Джарвиса — досье о вас, конспект, летопись и архив разговоров? Это не отменить."
-      : "Начать новый чат? Джарвис забудет конспект и недавние реплики. Досье о вас, летопись и архив останутся.";
+      ? "Стереть всю память Грока — досье о вас, конспект, летопись и архив разговоров? Это не отменить."
+      : "Начать новый чат? Грок забудет конспект и недавние реплики. Досье о вас, летопись и архив останутся.";
     if (!confirm(prompt)) return;
     void run(async () => {
       await api("POST", all ? "/api/chatgpt/newchat?all=1" : "/api/chatgpt/newchat");
@@ -188,7 +188,7 @@
 <header class="ph ph-row">
   <div>
     <h1>Память</h1>
-    <p class="sub">Что Джарвис помнит о вас — общее для всех ассистентов. Неверное поправьте, лишнее удалите</p>
+    <p class="sub">Что Грок помнит о вас — общее для всех ассистентов. Неверное поправьте, лишнее удалите</p>
   </div>
   {#if data}
     <div class="actions">
@@ -240,7 +240,7 @@
     <section class={["card", styles.section]}>
       <div class={styles.heading}>
         <div>
-          <h2>{@html icon("read")}Что Джарвис знает о вас</h2>
+          <h2>{@html icon("read")}Что Грок знает о вас</h2>
           <p class="muted">Досье: он видит его в начале каждого разговора. Пополняется само, когда разговор сжимается</p>
         </div>
       </div>
@@ -267,7 +267,7 @@
           {/each}
         </ul>
       {:else}
-        <p class={styles.empty}>Пока пусто. {archiveCount ? "Заполнится, когда разговор сожмётся, — или добавьте сами." : "Расскажите Джарвису о себе или добавьте сами."}</p>
+        <p class={styles.empty}>Пока пусто. {archiveCount ? "Заполнится, когда разговор сожмётся, — или добавьте сами." : "Расскажите Гроку о себе или добавьте сами."}</p>
       {/if}
       <form class={styles.add} onsubmit={addFact}>
         <input type="text" aria-label="Новый факт" placeholder="Добавить: например, «не ем мясо» или «дочь зовут Аня»"
@@ -373,7 +373,7 @@
           {/if}
         </div>
         {#if provider === "none"}
-          <p class="note">Не сжимается: Джарвис видит только последние реплики, а старое находит в архиве.</p>
+          <p class="note">Не сжимается: Грок видит только последние реплики, а старое находит в архиве.</p>
         {:else if settings.active}
           <p class="note">Сейчас сжимает: <b>{providerName(settings.active)}</b> · {versionName(settings.active_model)}.{provider && !available[provider] ? " Выбранное не подключено — пока работает автовыбор." : ""}</p>
         {:else}
@@ -386,7 +386,7 @@
       <div class={styles.heading}>
         <div>
           <h2>Начать заново</h2>
-          <p class="muted">Новый чат — Джарвис забудет конспект и недавние реплики, досье и архив останутся. Стереть — удалить всё, без возврата</p>
+          <p class="muted">Новый чат — Грок забудет конспект и недавние реплики, досье и архив останутся. Стереть — удалить всё, без возврата</p>
         </div>
       </div>
       <div class="row">

@@ -1,6 +1,6 @@
 // Общее: помощники, иконки, запросы к колонке, сообщения, пружины, ползунки, плашка переключателей.
 import { S, refreshRoute, reload, showGate } from "#state/panelState.js";
-// Веб-настройки Джарвиса на колонке. CSP запрещает inline-стили и обработчики.
+// Веб-настройки Грока на колонке. CSP запрещает inline-стили и обработчики.
 
 export const TELEGRAM_URL = "https://t.me/+xAN2r1SymYY5NTli";
 
@@ -10,7 +10,7 @@ export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&a
 export const plural = (n, one, few, many) => { const a = Math.abs(n) % 100, b = a % 10; return a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many; };
 export const tip = (t) => `<span class="tip" tabindex="0" data-tip="${esc(t)}">?</span>`;
 
-// Иконки (lucide, 16px, линия 1.5) и кольцо — знак Джарвиса: повторяет световое кольцо колонки.
+// Иконки (lucide, 16px, линия 1.5) и кольцо — знак Грока: повторяет световое кольцо колонки.
 export const ICONS = {
   edit: `<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>`,
   trash: `<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>`,

@@ -74,7 +74,7 @@
     <span class={styles.badge} class:on={!!(bt?.powered && (bt.discoverable || connected.length))}>{@html icon("bluetooth")}</span>
     <div class={styles.text}>
       <h2 id="bt-title">Колонка по Bluetooth</h2>
-      <p class="note">Подключите телефон или компьютер, и звук любого видео пойдёт на колонку. Голосом: «Джарвис, включи блютуз».</p>
+      <p class="note">Подключите телефон или компьютер, и звук любого видео пойдёт на колонку. Голосом: «Грок, включи блютуз».</p>
     </div>
   </div>
   <p class={styles.state} aria-live="polite">{headline}</p>

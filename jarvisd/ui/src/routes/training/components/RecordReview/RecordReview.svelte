@@ -198,7 +198,7 @@
     </div>
   {/if}
   {#if playbackError}<p class="note err" role="status">Не удалось воспроизвести запись.</p>{/if}
-  <b class={styles.question}>Было слово «Джарвис»?</b>
+  <b class={styles.question}>Было слово «Грок»?</b>
   <div class={styles.answers}>
     <button class="btn primary" type="button" disabled={busy} onclick={() => onanswer("pos")}>Да, было <kbd>1</kbd></button>
     <button class="btn" type="button" disabled={busy} onclick={() => onanswer("false")}>Нет <kbd>2</kbd></button>

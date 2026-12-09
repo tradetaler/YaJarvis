@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PHRASE: &str = "Привет! Я Джарвис. Так звучит мой голос.";
+const PHRASE: &str = "Привет! Я Грок. Так звучит мой голос.";
 const INSTRUCTIONS: &str =
     "Ты озвучиваешь пробную фразу. Произнеси её дословно, ничего не добавляй.";
 pub(super) const WAKE_REPLY_INSTRUCTIONS: &str =
@@ -392,7 +392,7 @@ impl Engine {
                     .is_err()
             {
                 return Err(
-                    "Джарвис сейчас занят. Остановите разговор и попробуйте ещё раз.".into(),
+                    "Грок сейчас занят. Остановите разговор и попробуйте ещё раз.".into(),
                 );
             }
             st.busy = true;
@@ -473,7 +473,7 @@ impl Engine {
                 settings,
                 profile,
                 instructions.into(),
-                "Джарвис".into(),
+                "Грок".into(),
                 Some(self.gemini_pool.clone()),
                 Some(self.proxy.clone()),
                 24.0,

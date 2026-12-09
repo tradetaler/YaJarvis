@@ -1,4 +1,4 @@
-/* Настройки Джарвиса. Оформление — по мотивам yapanel (github.com/dimap/yapanel-web, MIT License,
+/* Настройки Грока. Оформление — по мотивам yapanel (github.com/dimap/yapanel-web, MIT License,
    Copyright (c) 2026 dimap): тёмная тема, тёплый акцент, плитки с мини-графиками, карточки с крупными заголовками.
    Сетка 4px; акцент (--acc) — живое состояние, выбор, главные кнопки. */
 
@@ -106,7 +106,7 @@ h2 { font-size: 15px; line-height: 20px; font-weight: 500; margin: 0; display: f
 .eng { display: grid; gap: 20px; justify-items: start; }
 .eng > .f { width: 100%; }
 
-/* ---------- главная: переписка с Джарвисом, как в мессенджере ---------- */
+/* ---------- главная: переписка с Гроком, как в мессенджере ---------- */
 .view:has(> .home) { padding-bottom: 32px; }
 .home { display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr); }
 .tg { display: flex; flex-direction: column; height: calc(100vh - 64px); min-height: 440px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
@@ -1181,7 +1181,7 @@ h1 { font-size: 34px; line-height: 40px; }
 .sw.hu.off { opacity: .6; }
 .sw.hu.off input, .sw.hu.off .tr { cursor: not-allowed; }
 
-/* конспект памяти Джарвиса: как написала модель, с переносами строк */
+/* конспект памяти Грока: как написала модель, с переносами строк */
 .mem-m { margin: 12px 0 0; font-size: 13px; } .mem-m small { opacity: .6; font-weight: 400; }
 
 /* ---------- плагины ---------- */

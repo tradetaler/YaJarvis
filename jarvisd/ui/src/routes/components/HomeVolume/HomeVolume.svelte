@@ -22,7 +22,7 @@
 </script>
 
 <section class="card vol-card" class:hidden={level === null} id="np-vol" data-lvl={band}>
-  <div class="card-head"><h2>Громкость колонки</h2><span class="meta">Алиса, музыка и Джарвис</span></div>
+  <div class="card-head"><h2>Громкость колонки</h2><span class="meta">Алиса, музыка и Грок</span></div>
   <div class="vol-main">
     <div class="vol-num"><b class="vol-big" id="vol-big" data-v={level ?? undefined}>{level ?? "–"}</b><small>из 10</small></div>
     <div class="vol-ctl">

@@ -958,7 +958,7 @@ impl Engine {
         if !self.talking() {
             self.leds.set(Mode::Off);
         }
-        log::info!("Джарвис: сигнал таймера выключен ({reason})");
+        log::info!("Грок: сигнал таймера выключен ({reason})");
         self.journal.note("таймер", reason, "Сигнал выключен.");
         true
     }
@@ -1262,8 +1262,10 @@ impl Engine {
                         } else {
                             live.feed(&input);
                         }
-                        // «Джарвис» во время разговора — как у Алисы: сразу замолкает и слушает
-                        if hit {
+                        // Встроенная модель слышит «Джарвис». На Гроке она не будит и не перебивает.
+                        if hit && e.store.with(|s| s.active_profile().engine == "grok") {
+                            det.reset();
+                        } else if hit {
                             let now = Instant::now();
                             let (recent, playback_started_at) = {
                                 let st = e.st.lock().unwrap();
@@ -1289,7 +1291,7 @@ impl Engine {
                                 live.dialog().touch();
                                 e.leds.set(Mode::Listening);
                                 e.leds.keep_alive();
-                                log::info!("Джарвис: повторное слово в тихой сессии (уверенность {wake_prob:.2}) — слушаю");
+                                log::info!("Грок: повторное слово в тихой сессии (уверенность {wake_prob:.2}) — слушаю");
                             }
                         }
                         continue;
@@ -1427,7 +1429,7 @@ impl Engine {
                     }
                 }
                 if talking {
-                    log::info!("Джарвис: распознаватель услышал «{phrase}» — не моя команда");
+                    log::info!("Грок: распознаватель услышал «{phrase}» — не моя команда");
                 }
             }
             SpotAction::StopAll => {
@@ -1438,27 +1440,27 @@ impl Engine {
                 self.dismiss_timer(phrase);
             }
             SpotAction::EndChat => {
-                log::info!("Джарвис: «{phrase}» — разговор закрыт, музыка не тронута (встроенный распознаватель)");
+                log::info!("Грок: «{phrase}» — разговор закрыт, музыка не тронута (встроенный распознаватель)");
                 self.end_chat(&format!("сказали «{phrase}»"));
                 self.journal.note("стоп", phrase, "");
             }
             SpotAction::StopSpeaking => {
-                log::info!("Джарвис: «{phrase}» — стоп (встроенный распознаватель)");
+                log::info!("Грок: «{phrase}» — стоп (встроенный распознаватель)");
                 self.stop(&format!("сказали «{phrase}»"));
                 self.journal.note("стоп", phrase, "");
             }
             SpotAction::MusicTransport(op) => {
-                log::info!("Джарвис: «{phrase}» — музыка: {op} (встроенный распознаватель)");
+                log::info!("Грок: «{phrase}» — музыка: {op} (встроенный распознаватель)");
                 let _ = self.rt.block_on(self.music.transport(&self.host, op, serde_json::Value::Null));
             }
             SpotAction::Bluetooth(on) => {
                 // Только сразу после слова: иначе это может быть чужая речь или эхо ответа.
                 let fresh = self.st.lock().unwrap().last_wake.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
                 if !fresh {
-                    log::info!("Джарвис: распознаватель услышал «{phrase}» — не моя команда");
+                    log::info!("Грок: распознаватель услышал «{phrase}» — не моя команда");
                     return;
                 }
-                log::info!("Джарвис: «{phrase}» — Bluetooth (встроенный распознаватель)");
+                log::info!("Грок: «{phrase}» — Bluetooth (встроенный распознаватель)");
                 self.end_chat(&format!("сказали «{phrase}»"));
                 let answer = if on {
                     match crate::bluetooth::enable_pairing(None) {
@@ -1489,7 +1491,7 @@ impl Engine {
             }
             SpotAction::SpeakerVolume(dir) => {
                 // колонка услышала — делаем, без проверок
-                log::info!("Джарвис: «{phrase}» — громкость колонки (встроенный распознаватель)");
+                log::info!("Грок: «{phrase}» — громкость колонки (встроенный распознаватель)");
                 crate::speakervol::note_step(dir);
                 self.apply_volume_step(dir);
             }
@@ -1497,7 +1499,7 @@ impl Engine {
                 if let Some(matched) = self.match_ha_phrase(cmd) {
                     self.on_phrase_hit(&matched, self.speech_epoch.load(Ordering::SeqCst), false);
                 } else if let Some(r) = self.rt.block_on(self.tools.fast_smart_home(cmd)) {
-                    log::info!("Джарвис: «{phrase}» → {}: {} (встроенный распознаватель)", r.route, r.answer);
+                    log::info!("Грок: «{phrase}» → {}: {} (встроенный распознаватель)", r.route, r.answer);
                     self.journal.note(r.route, phrase, &r.answer);
                     if r.ok && r.silent {
                         self.iot_earcon(cmd, true);
@@ -1718,9 +1720,9 @@ impl Engine {
         self.cancel_wake_reply_generation();
         self.reset_wake.store(true, Ordering::Relaxed);
         if by_word {
-            log::info!("Джарвис: активация ({source}, уверенность {prob:.2})");
+            log::info!("Грок: активация ({source}, уверенность {prob:.2})");
         } else {
-            log::info!("Джарвис: активация ({source})");
+            log::info!("Грок: активация ({source})");
         }
         let source_label = source.to_owned();
         let e = self.clone();
@@ -1799,6 +1801,9 @@ impl Engine {
     fn instructions(&self, s: &Settings, p: &Profile) -> String {
         let phrase = self.listener.phrase();
         let mut text = s.prompt_text(&p.prompt);
+        if p.engine == "grok" {
+            text = text.replace("Джарвис", "Грок").replace("джарвис", "грок");
+        }
         if p.prompt == "jarvis" || p.prompt == "bro" {
             text = text.replacen("Ты — Джарвис", &format!("Ты — «{phrase}»"), 1);
             text = text.replacen("Ты — Грок", &format!("Ты — «{phrase}»"), 1);
@@ -2160,7 +2165,7 @@ impl Engine {
             && let Some(score) = self.bio.counteractivation_score(&clip, &raw_clip)
             && score >= 0.5
         {
-            log::info!("Джарвис: активация отменена контрактивацией (score {score:.2})");
+            log::info!("Грок: активация отменена контрактивацией (score {score:.2})");
             return None;
         }
         if by_word && s.bio_enabled && self.bio.available() && clip.len() >= 16000 {
@@ -2586,7 +2591,7 @@ impl Engine {
                 && !last_voice.is_some_and(|t| t > ready_at)
                 && !x.dialog().heard_input_since(opening_at)
             {
-                log::info!("Джарвис: ложное срабатывание (никто ничего не сказал) — молчу");
+                log::info!("Грок: ложное срабатывание (никто ничего не сказал) — молчу");
                 events.ended("false_wake");
                 self.player.stop(true);
                 x.dialog().annotate("ложное срабатывание", "");
@@ -2673,7 +2678,7 @@ impl Engine {
                                     close(&sess);
                                     return None;
                                 }
-                                log::info!("Джарвис: ответ «{}»", crate::plugins::clip(&answer, 200));
+                                log::info!("Грок: ответ «{}»", crate::plugins::clip(&answer, 200));
                                 if let Some(sample) = self.cached_say_reply(&p, &answer) {
                                     if let Some(s) = sess.take() {
                                         std::thread::spawn(move || s.close());
@@ -2682,7 +2687,7 @@ impl Engine {
                                     let mut interrupted_say = false;
                                     match self.play_cached_say(&sample, converse_epoch) {
                                         Ok(()) => {
-                                            log::info!("Джарвис: ответ из кеша за {:.2} с", t0.elapsed().as_secs_f64());
+                                            log::info!("Грок: ответ из кеша за {:.2} с", t0.elapsed().as_secs_f64());
                                         }
                                         Err(err) => {
                                             log::info!("озвучка: {err}");
@@ -2777,7 +2782,7 @@ impl Engine {
                     return HandleResult::Done;
                 }
             }
-            log::info!("Джарвис: «{text}» — остановка ({from})");
+            log::info!("Грок: «{text}» — остановка ({from})");
             x.dialog().request_stop();
             note("стоп", "");
             return HandleResult::Done;
@@ -2826,7 +2831,7 @@ impl Engine {
                     rt.spawn(async move { music.adopt_from_command(&host, &id, state).await });
                 }
                 quiet();
-                log::info!("Джарвис: «{text}» → плагин ({from})");
+                log::info!("Грок: «{text}» → плагин ({from})");
                 note("плагин", &answer);
                 if !answer.trim().is_empty() {
                     return HandleResult::DoneSay(answer);
@@ -2835,7 +2840,7 @@ impl Engine {
                 return HandleResult::Done;
             }
             crate::plugins::CommandOutcome::Passthrough => {
-                log::info!("Джарвис: «{text}» → passthrough к модели ({from})");
+                log::info!("Грок: «{text}» → passthrough к модели ({from})");
                 return HandleResult::Pass;
             }
             crate::plugins::CommandOutcome::None => {}
@@ -2868,7 +2873,7 @@ impl Engine {
                 if was_ringing && !self.timers.is_ringing() {
                     self.leds.set(Mode::Off);
                 }
-                log::info!("Джарвис: «{text}» → таймеры ({from})");
+                log::info!("Грок: «{text}» → таймеры ({from})");
                 note("таймер", &answer);
                 if was_ringing && !self.timers.is_ringing() {
                     return HandleResult::Done;
@@ -2916,7 +2921,7 @@ impl Engine {
             match rt.block_on(self.tools.ha_run_phrase(&matched)) {
                 Ok((speech, feedback)) => {
                     log::info!(
-                        "Джарвис: «{text}» → Home Assistant, сценарий ({:.2} с, {from}){}",
+                        "Грок: «{text}» → Home Assistant, сценарий ({:.2} с, {from}){}",
                         t0.elapsed().as_secs_f64(),
                         if speech.is_empty() { String::new() } else { format!(": {speech}") }
                     );
@@ -2926,7 +2931,7 @@ impl Engine {
                     }
                 }
                 Err(err) => {
-                    log::info!("Джарвис: «{text}» — сценарий HA не сработал ({err})");
+                    log::info!("Грок: «{text}» — сценарий HA не сработал ({err})");
                     self.leds.flash_error();
                     self.iot_earcon(&cmd, false);
                     note("Home Assistant", &err);
@@ -2944,7 +2949,7 @@ impl Engine {
         let silent_tts = active.is_classic() && active.effective_tts_engine() == "none";
         if let Some(r) = rt.block_on(self.tools.fast_local_smart_home(&cmd)) {
             quiet();
-            log::info!("Джарвис: «{text}» → {} ({:.2} с, {from})", r.route, t0.elapsed().as_secs_f64());
+            log::info!("Грок: «{text}» → {} ({:.2} с, {from})", r.route, t0.elapsed().as_secs_f64());
             note(r.route, &r.answer);
             if !r.ok {
                 self.leds.flash_error();
@@ -2973,7 +2978,7 @@ impl Engine {
                 quiet();
                 match alice::text(&a, false) {
                     Ok(()) => {
-                        log::info!("Джарвис: «{a}» → Алисе ({from}, {:.2} с)", t0.elapsed().as_secs_f64());
+                        log::info!("Грок: «{a}» → Алисе ({from}, {:.2} с)", t0.elapsed().as_secs_f64());
                         note("умный дом → Алиса", &format!("передал Алисе: «{a}»"));
                         if home_to_alice {
                             self.iot_earcon(&cmd, true);
@@ -2994,7 +2999,7 @@ impl Engine {
             && let Some(r) = rt.block_on(self.tools.fast(&cmd))
         {
             quiet();
-            log::info!("Джарвис: быстрая команда «{text}» → {} (Яндекс {:.2} с, {from})", r.answer, t0.elapsed().as_secs_f64());
+            log::info!("Грок: быстрая команда «{text}» → {} (Яндекс {:.2} с, {from})", r.answer, t0.elapsed().as_secs_f64());
             note("умный дом (быстро)", &r.answer);
             if !r.ok {
                 self.leds.flash_error();
@@ -3035,7 +3040,7 @@ impl Engine {
     /// Озвучка короткого ответа (плагины, команды, музыка); не вышло — звуком «готово».
     fn say_hook(&self) -> impl Fn(String) + '_ {
         move |answer: String| {
-            log::info!("Джарвис: ответ «{}»", crate::plugins::clip(&answer, 200));
+            log::info!("Грок: ответ «{}»", crate::plugins::clip(&answer, 200));
             if let Err(e) = self.say_aloud(&answer, Duration::from_secs(45)) {
                 log::info!("озвучка: {e}");
                 if e != INTERRUPTED {
@@ -3689,7 +3694,7 @@ impl Engine {
 
     /// «Джарвис» посреди ответа: замолчать сразу, слушать новую фразу.
     fn interrupt(&self, sess: &Arc<dyn Session>, prob: f32) {
-        log::info!("Джарвис: перебили словом (уверенность {prob:.2}) — замолкаю");
+        log::info!("Грок: перебили словом (уверенность {prob:.2}) — замолкаю");
         sess.dialog().mute();
         self.player.stop(true);
         let mut st = self.st.lock().unwrap();
@@ -3903,7 +3908,7 @@ impl Engine {
             // встроенная фраза: тот же быстрый путь умного дома, что и без слова, комната — колонки
             match self.rt.block_on(self.tools.fast_smart_home(&key)) {
                 Some(r) => {
-                    log::info!("Джарвис: «{phrase}» → {}, быстрая фраза ({:.2} с): {}", r.route, t0.elapsed().as_secs_f64(), r.answer);
+                    log::info!("Грок: «{phrase}» → {}, быстрая фраза ({:.2} с): {}", r.route, t0.elapsed().as_secs_f64(), r.answer);
                     self.journal.note(r.route, phrase, &r.answer);
                     if !r.ok {
                         self.leds.flash_error();
@@ -3911,7 +3916,7 @@ impl Engine {
                     self.iot_earcon(&key, r.ok);
                 }
                 None => {
-                    log::info!("Джарвис: «{phrase}» — умный дом не разобрал команду");
+                    log::info!("Грок: «{phrase}» — умный дом не разобрал команду");
                     self.iot_earcon(&key, false);
                 }
             }
@@ -3923,7 +3928,7 @@ impl Engine {
         match self.rt.block_on(self.tools.ha_run_phrase(phrase)) {
             Ok((speech, feedback)) => {
                 log::info!(
-                    "Джарвис: «{phrase}» → Home Assistant, фраза-активатор ({:.2} с){}",
+                    "Грок: «{phrase}» → Home Assistant, фраза-активатор ({:.2} с){}",
                     t0.elapsed().as_secs_f64(),
                     if speech.is_empty() { String::new() } else { format!(": {speech}") }
                 );
@@ -3933,7 +3938,7 @@ impl Engine {
                 }
             }
             Err(err) => {
-                log::info!("Джарвис: «{phrase}» — фраза-активатор не сработала: {err}");
+                log::info!("Грок: «{phrase}» — фраза-активатор не сработала: {err}");
                 self.leds.flash_error();
                 self.iot_earcon(phrase, false);
             }
@@ -3964,12 +3969,12 @@ impl Engine {
                 st.end_reason = Some(if reason.to_lowercase().contains("алис") { "alice" } else { "stop" });
             }
             if sess.is_none() && st.busy {
-                log::info!("Джарвис: остановлен до начала разговора ({reason})");
+                log::info!("Грок: остановлен до начала разговора ({reason})");
             }
             sess
         };
         if let Some(sess) = sess {
-            log::info!("Джарвис: разговор прерван ({reason})");
+            log::info!("Грок: разговор прерван ({reason})");
             sess.dialog().mute();
             self.rt.spawn_blocking(move || sess.close());
         }
@@ -5339,6 +5344,10 @@ mod tests {
 
         assert_eq!(
             engine.match_ha_phrase("включи свет в коридоре").as_deref(),
+            Some("включи свет в коридоре")
+        );
+        assert_eq!(
+            engine.match_ha_phrase("Грок, включи свет в коридоре!").as_deref(),
             Some("включи свет в коридоре")
         );
         assert_eq!(

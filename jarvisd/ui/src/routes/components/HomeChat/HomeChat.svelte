@@ -41,7 +41,7 @@
     return {
       profile: S.profiles.find((profile) => profile.id === S.active) || S.profiles[0],
       state: speakerState(),
-      wakeWord: S.settings.wake_word || "Джарвис",
+      wakeWord: S.settings.wake_word || "Грок",
       talking: S.speaker.talking,
       phase: S.speaker.phase,
       turns: journal,
@@ -113,7 +113,7 @@
     {#if snapshot.profile}{@html avatar(snapshot.profile)}{/if}
   </span>
   <div class="tg-who">
-    <b>{snapshot.profile?.name || "Джарвис"}</b>
+    <b>{snapshot.profile?.name || "Грок"}</b>
     <span id="tg-status" class="tg-st" class:live={snapshot.talking} class:warn={!snapshot.talking && snapshot.state.ring === "off"}>
       {status}
     </span>

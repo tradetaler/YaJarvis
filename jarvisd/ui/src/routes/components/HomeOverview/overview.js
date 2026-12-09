@@ -21,7 +21,7 @@ function setupSteps({ keys, chatgpt, profiles, active, text_plugins, vless, sett
     },
     {
       done: Boolean(keys.yandex || settings.home_via !== "jarvis"),
-      title: "Умный дом", text: "Через Алису работает сразу; для режима «Джарвис» нужен токен Яндекса", href: "/speaker",
+      title: "Умный дом", text: "Через Алису работает сразу; для режима «Грок» нужен токен Яндекса", href: "/speaker",
     },
     { done: Boolean(settings.city), title: "Ваш город", text: "Для погоды и новостей без уточнений", href: "/speaker" },
   ];
@@ -29,7 +29,7 @@ function setupSteps({ keys, chatgpt, profiles, active, text_plugins, vless, sett
 
 export function readOverview(state) {
   const { speaker, settings, sys = {}, vless, version } = state;
-  const title = `${speaker.model || "Яндекс Станция"} · Джарвис ${version}`;
+  const title = `${speaker.model || "Яндекс Станция"} · Грок ${version}`;
   const uptime = sys.uptime_s ? ` · колонка работает ${formatUptime(sys.uptime_s)}` : "";
   const tcpHealth = vless.tcp_tunnel_health?.status;
   const vpnFailed = Boolean(vless.error) || ["setup_failed", "setup_timeout"].includes(tcpHealth);
@@ -43,7 +43,7 @@ export function readOverview(state) {
         tip: "Звук с микрофонов колонки после шумо- и эхоподавления Яндекса.",
       },
       {
-        id: "t-wake", label: `Фраза «${settings.wake_word || "Джарвис"}»`,
+        id: "t-wake", label: `Фраза «${settings.wake_word || "Грок"}»`,
         text: !settings.wake_enabled ? "выключено" : speaker.wake_model ? "слушаю" : "нет модели",
         level: settings.wake_enabled && speaker.wake_model ? "ok" : "warn",
         tip: "Распознаётся прямо на колонке маленькой нейросетью — без интернета и сразу.",

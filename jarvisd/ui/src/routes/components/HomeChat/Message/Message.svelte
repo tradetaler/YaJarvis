@@ -11,8 +11,8 @@
   };
   const messageLabels = {
     listening: "Говорите",
-    thinking: "Джарвис думает",
-    speaking: "Джарвис отвечает",
+    thinking: "Грок думает",
+    speaking: "Грок отвечает",
   };
 </script>
 

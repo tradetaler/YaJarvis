@@ -36,7 +36,7 @@
 
 <div id="gate" class="gate" class:hidden={!visible}>
   <form id="gate-form" class="gate-card" autocomplete="on" onsubmit={submit}>
-    <div class="brand"><span class="logo"></span>Джарвис</div>
+    <div class="brand"><span class="logo"></span>Грок</div>
     <p id="gate-text" class="gate-text">{setup ? "Придумайте пароль для настроек колонки. Он понадобится, чтобы зайти сюда снова." : "Пароль от настроек колонки"}</p>
     <input id="gate-pass" type="password" autocomplete={setup ? "new-password" : "current-password"}
       placeholder="Пароль" required bind:this={input} bind:value={password}>

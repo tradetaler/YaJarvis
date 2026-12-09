@@ -400,7 +400,7 @@
 <select id="ha-default-vacuum" bind:value={defaultVacuum}><option value="">Автовыбор по команде и состоянию уборки</option>
   {#each options(defaultVacuum, /^vacuum\./) as e (e.entity_id)}<option value={e.entity_id}>{e.attributes?.friendly_name || e.entity_id}</option>{/each}
 </select></div>
-<h3>Уборка по комнатам</h3><p class="note">Выберите готовый сценарий уборки либо действие Xiaomi с номерами зон. Без соответствия Джарвис попросит настроить комнату.</p>
+<h3>Уборка по комнатам</h3><p class="note">Выберите готовый сценарий уборки либо действие Xiaomi с номерами зон. Без соответствия Грок попросит настроить комнату.</p>
 <div id="ha-rooms">
   {#each rooms as room, index (room)}
     <div class="card" data-ha-room>
@@ -452,7 +452,7 @@
 
 <button type="button" class="btn primary" onclick={save}>Сохранить псевдонимы</button>
 {:else if section === "Мост"}
-<h3>Обратная связь (Home Assistant → Джарвис)</h3>
+<h3>Обратная связь (Home Assistant → Грок)</h3>
 <p class="note">Позволяет Home Assistant озвучивать уведомления через колонку, задавать вопросы ИИ, читать статус, менять громкость колонки и голоса, подсветку и музыку по API (<code>/api/ha/announce</code>, <code>/api/ha/status</code>, <code>/api/ha/action</code>). <a href="https://github.com/newfpv/YaJarvis/blob/main/docs/HOME-ASSISTANT.md" target="_blank" rel="noopener">Готовый YAML для Home Assistant</a>.</p>
 <div class="card">
   <p class="note">Bearer-токен моста: <b>{current.bridge_token_set ? current.bridge_token_tail : "не создан"}</b></p>
@@ -475,20 +475,20 @@
 </div>
   {:else if section === "Активаторы"}
 <h3>Фразы-активаторы</h3>
-<p class="note">«Джарвис, включи пылесос» — и сценарий Home Assistant запускается сразу, не дожидаясь ответа ИИ. Фразы берутся из автоматизаций с триггером «Предложение» (до 10 вариантов на сценарий). Их 10 секунд после слова «Джарвис» слушает Vosk у вас дома.</p>
+<p class="note">«Грок, включи пылесос» — и сценарий Home Assistant запускается сразу, не дожидаясь ответа ИИ. Фразы берутся из автоматизаций с триггером «Предложение» (до 10 вариантов на сценарий). Их 10 секунд после слова «Грок» слушает Vosk у вас дома.</p>
 
 <ol class="steps">
   <li class:done={vosk?.installed}>
     <div class="st-h"><b>1. Плагин «Быстрые фразы»</b>{#if vosk?.installed}<span class="ok-tag">установлен</span>{/if}</div>
     {#if vosk && !vosk.installed}
-      <p class="note">Отдельный плагин: без него Джарвис фразы не слушает.</p>
+      <p class="note">Отдельный плагин: без него Грок фразы не слушает.</p>
       <div class="row"><button type="button" class="btn primary" onclick={installVosk}>Установить</button></div>
     {/if}
   </li>
   <li class:done={vosk?.ok}>
     <div class="st-h"><b>2. Vosk-сервер в домашней сети</b>{#if vosk?.ok}<span class="ok-tag">на связи · {vosk.url}</span>{/if}</div>
     {#if vosk?.installed && !vosk.ok}
-      <p class="note">Колонке Vosk не по силам (мало памяти), поэтому он работает на компьютере с Home Assistant или любом другом дома. Джарвис найдёт его сам.{#if vosk.error} <span class="ha-error">{vosk.error}</span>{/if}</p>
+      <p class="note">Колонке Vosk не по силам (мало памяти), поэтому он работает на компьютере с Home Assistant или любом другом дома. Грок найдёт его сам.{#if vosk.error} <span class="ha-error">{vosk.error}</span>{/if}</p>
       <div class="opt">
         <b>Home Assistant OS</b>
         <span class="note">Добавьте репозиторий, установите «Jarvis Vosk» и нажмите «Запустить».</span>
@@ -517,7 +517,7 @@
         {/each}
       </div>
     {:else if !triggersLoading}
-      <p class="note">Скажите Джарвису: «создай сценарий: когда скажу „включи пылесос“ или „начни уборку“, запусти пылесос», или добавьте в автоматизацию Home Assistant триггер «Предложение».</p>
+      <p class="note">Скажите Гроку: «создай сценарий: когда скажу „включи пылесос“ или „начни уборку“, запусти пылесос», или добавьте в автоматизацию Home Assistant триггер «Предложение».</p>
     {/if}
     <div class="row"><button type="button" class="btn ghost sm" disabled={triggersLoading} onclick={loadTriggers}>{triggersLoading ? "Проверяю…" : "Обновить"}</button></div>
   </li>

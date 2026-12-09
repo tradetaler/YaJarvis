@@ -1,7 +1,7 @@
 <script module>
   const controls = [
     {
-      key: "voice", title: "Голос Джарвиса не громче", name: "Голос ночью",
+      key: "voice", title: "Голос Грока не громче", name: "Голос ночью",
       min: 5, max: 100, step: 5, format: (value) => value + "%",
     },
     {
@@ -59,7 +59,7 @@
 <section class="sec">
   <div class="sec-h">
     <h2><span class={styles.moon}>{@html icon("moon")}</span>Ночной режим</h2>
-    <p>По расписанию Джарвис говорит тише и короче, кольцо светит слабее, а сама колонка — Алиса, музыка, YouTube — не играет громче заданного</p>
+    <p>По расписанию Грок говорит тише и короче, кольцо светит слабее, а сама колонка — Алиса, музыка, YouTube — не играет громче заданного</p>
   </div>
   <div class="sec-b">
     <label class="sw">

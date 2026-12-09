@@ -86,7 +86,7 @@
   function install() {
     void run("install", async () => {
       await api("POST", "/api/update/install");
-      await waitRestart("Обновление скачано — Джарвис перезапускается");
+      await waitRestart("Обновление скачано — Грок перезапускается");
     });
   }
 
@@ -98,7 +98,7 @@
     void run("upload", async () => {
       toast("Загружаю на колонку…");
       await upload("PUT", "/api/update/upload", file);
-      await waitRestart("Файл принят — Джарвис перезапускается");
+      await waitRestart("Файл принят — Грок перезапускается");
     });
   }
 </script>
@@ -239,7 +239,7 @@
         <span class="hu-t">
           <b>Счётчик установок</b>
           <small id="update-stats-description">
-            Раз на версию колонка скачивает пустой файл с GitHub — так в README видно, сколько колонок с Джарвисом. Передаются только модель и версия.
+            Раз на версию колонка скачивает пустой файл с GitHub — так в README видно, сколько колонок с Гроком. Передаются только модель и версия.
           </small>
         </span>
       </label>

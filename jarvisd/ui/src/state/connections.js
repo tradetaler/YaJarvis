@@ -46,15 +46,15 @@ export function connDefs() {
   });
   return [
     { id: "homeassistant", group: "home", plugin: servicePlugin("homeassistant"), mono: "HA", name: "Home Assistant",
-      about: "Полное управление умным домом, WebSocket-состояния, скрипты, климат и обратная связь HA → Джарвис",
+      about: "Полное управление умным домом, WebSocket-состояния, скрипты, климат и обратная связь HA → Грок",
       on: Boolean(S.home_assistant?.configured), state: S.home_assistant?.configured ? "подключено" : "не подключено" },
     { id: "chatgpt", plugin: "", group: "voice", mono: "GP", name: "Подписка ChatGPT",
-      about: "Голос Джарвиса за счёт подписки Plus или Pro — без оплаты API за минуты",
+      about: "Голос Грока за счёт подписки Plus или Pro — без оплаты API за минуты",
       more: "Включается у ассистента: движок «GPT-Live по подписке».",
       on: Boolean(chatgpt.signed_in), wait: Boolean(chatgpt.login?.code),
       state: chatgpt.signed_in ? ["вход выполнен", chatgpt.plan].filter(Boolean).join(" · ")
         : chatgpt.login?.code ? "ждёт код" : "не подключено" },
-    key("openai", { mono: "AI", name: "OpenAI", place: "sk-…", about: "Голос и «мозг» Джарвиса. Живой разговор — примерно 5 центов в минуту" }),
+    key("openai", { mono: "AI", name: "OpenAI", place: "sk-…", about: "Голос и «мозг» Грока. Живой разговор — примерно 5 центов в минуту" }),
     key("gemini", { mono: "Ge", name: "Google Gemini", place: "AIza…", optional: true,
       about: "Gemini Live — примерно вдвое дешевле GPT-Live, есть бесплатный уровень. Можно добавить несколько ключей: у каждого свой бесплатный лимит",
       more: "Какой движок отвечает, выбирается у ассистента." }),
@@ -63,17 +63,17 @@ export function connDefs() {
     key("elevenlabs", { mono: "11", name: "ElevenLabs", place: "sk_…", optional: true,
       about: "Распознавание речи и голоса классического режима. Выбирается в настройках ассистента → Мозг" }),
     key("yandex", { group: "home", plugin: servicePlugin("yandex"), mono: "Я", name: "Яндекс Умный дом", place: "y0_…",
-      about: "Джарвис сам управляет светом, пылесосом и сценариями", more: "В режиме «через Алису» можно обойтись без него." }),
+      about: "Грок сам управляет светом, пылесосом и сценариями", more: "В режиме «через Алису» можно обойтись без него." }),
     homeProvider("smartlife", "SL", "Smart Life", "Лампы, розетки и другие устройства Tuya — напрямую, без Алисы",
       "«Включи/выключи …» выполняется сразу по домашней сети, за доли секунды"),
     homeProvider("xiaomi", "Mi", "Xiaomi Home", "Лампы, розетки, пылесосы и другие устройства из приложения Mi Home",
-      "Джарвис управляет ими голосом: «включи лампу в спальне», «запусти пылесос»"),
+      "Грок управляет ими голосом: «включи лампу в спальне», «запусти пылесос»"),
     { id: "youtube", group: "media", plugin: "youtube", mono: "YT", name: "YouTube", about: "Музыка и видео голосом. Вход откроет ваши рекомендации, лайки, плейлисты и больше возможностей",
       more: "Там, где YouTube заблокирован (Россия), включите «Через VPN»",
       on: Boolean(account.signed_in || youtube.set), wait: !account.signed_in && Boolean(account.code),
       state: account.signed_in ? (ytLabel || "вход выполнен") : youtube.set ? (ytLabel ? `${ytLabel} · куки` : "куки загружены") : account.code ? "ждёт код" : "не подключено" },
-    { id: "vpn", group: "system", plugin: "vpn", icon: "shield", name: "VPN для Джарвиса",
-      about: "Через VPN идёт только сам Джарвис, Алиса — всегда напрямую. Что именно пускать через VPN — галочки ниже",
+    { id: "vpn", group: "system", plugin: "vpn", icon: "shield", name: "VPN для Грока",
+      about: "Через VPN идёт только сам Грок, Алиса — всегда напрямую. Что именно пускать через VPN — галочки ниже",
       on: Boolean(vpn.set) && !vpn.error && vpn.tcp_tunnel_health?.status === "traffic_ok", bad: Boolean(vpn.error) || ["setup_failed", "setup_timeout"].includes(vpn.tcp_tunnel_health?.status), need: !vpn.set,
       state: vpn.set ? (vpn.error ? "ошибка" : ["setup_failed", "setup_timeout"].includes(vpn.tcp_tunnel_health?.status) ? "последнее TCP-подключение не удалось" : vpn.tcp_tunnel_health?.status === "traffic_ok" ? vpn.name || vpn.host : "настроен, связь не подтверждена") : (S.vpn_subscriptions?.length ? `подписок: ${S.vpn_subscriptions.length}` : "не задан") },
   ];
@@ -81,7 +81,7 @@ export function connDefs() {
 
 // Разделы вкладки «Сервисы».
 export const CONN_GROUPS = [
-  ["voice", "Голос и мозг", "Чем Джарвис говорит и думает. Достаточно одного"],
+  ["voice", "Голос и мозг", "Чем Грок говорит и думает. Достаточно одного"],
   ["home", "Умный дом", "Свет, розетки, пылесосы и сценарии"],
   ["media", "Музыка и видео", ""],
   ["system", "Сеть", ""],

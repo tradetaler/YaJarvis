@@ -53,8 +53,8 @@
   }));
   let filters = $derived([
     ["all", "Все", clips.length],
-    ["pos", "Джарвис", counts.pos || 0],
-    ["false", "Не Джарвис", counts.false || 0],
+    ["pos", "Грок", counts.pos || 0],
+    ["false", "Не Грок", counts.false || 0],
     ["bg", "Фон", counts.bg || 0],
     ["todo", "Не проверено", clips.filter(needsReview).length],
   ]);
@@ -246,7 +246,7 @@
   function restoreModel() {
     void run(async () => {
       await api("POST", "/api/train/model/restore", undefined, { signal });
-      toast("Прежняя модель сохранена для «Джарвиса»");
+      toast("Прежняя модель сохранена для «Грока»");
     });
   }
 </script>
@@ -262,7 +262,7 @@
   <section class="sec">
     <div class="sec-h">
       <h2>Короткие записи</h2>
-      <p>Колонка сохраняет примеры «Джарвиса» для разметки.</p>
+      <p>Колонка сохраняет примеры «Грока» для разметки.</p>
     </div>
     <div class="sec-b">
       <label class="sw">
@@ -304,7 +304,7 @@
 
   <section class="sec">
     <div class="sec-h">
-      <h2>Проверка записей «Джарвис»</h2>
+      <h2>Проверка записей «Грок»</h2>
       <p>Прослушайте сохранённые записи и отметьте, где был оклик. Клавиши 1 и 2 отмечают ответ, пробел ставит запись на паузу.</p>
     </div>
     <div class="sec-b">
@@ -327,8 +327,8 @@
     <div class="sec-b {styles.finetune}">
       <div class="row">
         <div class="chips">
-          <span class="chip k-pos">Джарвис <b>{counts.pos || 0}</b></span>
-          <span class="chip k-false">Не Джарвис <b>{counts.false || 0}</b></span>
+          <span class="chip k-pos">Грок <b>{counts.pos || 0}</b></span>
+          <span class="chip k-false">Не Грок <b>{counts.false || 0}</b></span>
           <span class="chip">Фон <b>{counts.bg || 0}</b></span>
         </div>
         <span class="spacer"></span>
@@ -341,10 +341,10 @@
       <ol class="steps">
         <li><b>Скачайте и распакуйте архив.</b> Записи уже разложены по вашим ответам.</li>
         <li><b>Дообучите модель.</b> В распакованной папке установите зависимости командой <code>pip install torch numpy</code> и запустите <code>python finetune.py</code>.</li>
-        <li><b>Загрузите</b> <code>wake_new.bin</code> в разделе «Обучить фразу» с именем «Джарвис». Проверьте и выберите модель в списке.</li>
+        <li><b>Загрузите</b> <code>wake_new.bin</code> в разделе «Обучить фразу» с именем «Грок». Проверьте и выберите модель в списке.</li>
       </ol>
       {#if data.prev_model}
-        <div><button class="btn ghost {styles.restore}" type="button" disabled={busy} onclick={restoreModel}>Вернуть прежнюю модель «Джарвис»</button></div>
+        <div><button class="btn ghost {styles.restore}" type="button" disabled={busy} onclick={restoreModel}>Вернуть прежнюю модель «Грок»</button></div>
       {/if}
     </div>
   </section>
@@ -397,9 +397,9 @@
                 <button type="button" class="on" disabled>Фон</button>
               {:else}
                 <button type="button" class:on={clip.kind === "pos"} aria-pressed={clip.kind === "pos"} disabled={busy}
-                  onclick={() => clip.kind !== "pos" && moveClipOptimistic(clip, "pos")}>Джарвис</button>
+                  onclick={() => clip.kind !== "pos" && moveClipOptimistic(clip, "pos")}>Грок</button>
                 <button type="button" class:on={clip.kind === "false"} aria-pressed={clip.kind === "false"} disabled={busy}
-                  onclick={() => clip.kind !== "false" && moveClipOptimistic(clip, "false")}>Не Джарвис</button>
+                  onclick={() => clip.kind !== "false" && moveClipOptimistic(clip, "false")}>Не Грок</button>
               {/if}
             </div>
             <button class="ib {styles.delete}" type="button" aria-label="Удалить" disabled={busy}

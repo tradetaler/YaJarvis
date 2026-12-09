@@ -101,12 +101,12 @@
       {/if}
 
       <section class="cfg">
-        <h3>Как это понимает Джарвис</h3>
+        <h3>Как это понимает Грок</h3>
 
         <label class="sw vis">
           <input type="checkbox" checked={!e.excluded} onchange={(ev) => onsave({ hidden: !ev.currentTarget.checked })}>
           <span class="tr"></span>
-          <span><b>{e.excluded ? "Джарвис не видит это устройство" : "Джарвис видит и управляет голосом"}</b>
+          <span><b>{e.excluded ? "Грок не видит это устройство" : "Грок видит и управляет голосом"}</b>
             <small>Скрытое не попадёт ни в «включи свет», ни в ответы модели</small></span>
         </label>
 
@@ -117,7 +117,7 @@
               onkeydown={(ev) => { if (ev.key === "Enter") saveName(); }} onblur={saveName}>
             {#if e.custom_name}<button type="button" class="btn ghost sm" onclick={() => { name = ""; onsave({ name: "" }); }}>Как в HA</button>{/if}
           </div>
-          <small class="hint">Например: «Джарвис, включи {name.trim() || e.name}». В Home Assistant: «{e.ha_name}».</small>
+          <small class="hint">Например: «Грок, включи {name.trim() || e.name}». В Home Assistant: «{e.ha_name}».</small>
         </div>
 
         <div class="f">

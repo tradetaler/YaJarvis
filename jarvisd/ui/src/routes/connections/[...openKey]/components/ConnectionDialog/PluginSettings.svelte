@@ -89,7 +89,7 @@
     </button>
   </div>
 {:else}
-  <p class="cn-about">{training !== undefined ? "Меняет фразу активации или дообучает «Джарвис» по вашим записям." : plugin.description || ""}</p>
+  <p class="cn-about">{training !== undefined ? "Меняет фразу активации или дообучает «Грок» по вашим записям." : plugin.description || ""}</p>
   {#if fields.length}
     <div class="cn-body plg-form">
       {#each fields as field (field.key)}

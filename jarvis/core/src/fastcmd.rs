@@ -273,7 +273,22 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 pub fn grok_name(w: &str) -> bool {
     matches!(
         w,
-        "грок" | "grok" | "грокк" | "крок" | "грог" | "граг" | "гроки" | "grock" | "грокс"
+        "грок"
+            | "grok"
+            | "грокк"
+            | "крок"
+            | "грог"
+            | "граг"
+            | "грак"
+            | "гроки"
+            | "грока"
+            | "гроку"
+            | "гроке"
+            | "гроком"
+            | "grock"
+            | "грокс"
+            | "брок"
+            | "грокко"
     )
 }
 
@@ -463,5 +478,13 @@ mod tests {
         assert!(profile_switch_target("включи детский свет").is_none());
         assert!(profile_switch_target("включи ночной режим").is_none());
         assert!(profile_switch_target("включи музыку").is_none());
+    }
+
+    #[test]
+    fn only_grok_wakes() {
+        assert!(grok_name("грока") && grok_name("грог") && grok_name("брок"));
+        assert!(!grok_name("джарвис") && !grok_name("jarvis") && !grok_name("алиса"));
+        assert_eq!(command_for_phrase("Грок, который час", "Грок"), "который час");
+        assert!(is_stop(&command_for_phrase("Грок, замолчи", "Грок")));
     }
 }

@@ -7,7 +7,7 @@
   ];
   const styleOptions = [
     ["", "Общий"],
-    ["builtin", "Джарвис"],
+    ["builtin", "Грок"],
     ["system", "Системные"],
     ["native", "Как у Алисы"],
   ];
@@ -96,10 +96,10 @@
           {/each}
         </div>
         <small class="muted">
-          {#if led.style === ""}Используется общий стиль из раздела «Колонка» ({styleLabels[globalStyle] || "Джарвис"})
+          {#if led.style === ""}Используется общий стиль из раздела «Колонка» ({styleLabels[globalStyle] || "Грок"})
           {:else if led.style === "native"}Цвета и эффекты из файлов прошивки колонки
           {:else if led.style === "system"}Паттерны прошивки колонки в цветах этого ассистента
-          {:else}Встроенная анимация Джарвиса{/if}
+          {:else}Встроенная анимация Грока{/if}
         </small>
       </div>
     {/if}

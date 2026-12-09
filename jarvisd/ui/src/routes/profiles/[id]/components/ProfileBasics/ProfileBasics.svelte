@@ -37,7 +37,7 @@
     <div class="grid g2">
       <div class="f">
         <label for="p-name">Имя {@html tip("Как ассистент называется в списке слева. На слово активации не влияет.")}</label>
-        <input id="p-name" type="text" maxlength="40" value={draft.name} placeholder="Например, Джарвис"
+        <input id="p-name" type="text" maxlength="40" value={draft.name} placeholder="Например, Грок"
           oninput={(event) => edit("name", event.currentTarget.value)}>
       </div>
       <div class="f">
@@ -51,7 +51,7 @@
       </div>
     </div>
     <div class="f">
-      <label for="p-prompt">Характер {@html tip("Системный промпт: кто такой Джарвис и как он общается. Характеры редактируются в разделе «Характеры».")}</label>
+      <label for="p-prompt">Характер {@html tip("Системный промпт: кто такой Грок и как он общается. Характеры редактируются в разделе «Характеры».")}</label>
       <select id="p-prompt" value={draft.prompt} onchange={(event) => edit("prompt", event.currentTarget.value)}>
         {#each prompts as prompt (prompt.id)}
           <option value={prompt.id}>{prompt.name}</option>

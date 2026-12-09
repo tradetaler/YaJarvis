@@ -55,7 +55,7 @@ export async function readJournal(signal) {
 
 // Что сейчас делает колонка: вид кольца, заголовок и пояснение.
 export function speakerState() {
-  const sp = S.speaker, word = S.settings.wake_word || "Джарвис";
+  const sp = S.speaker, word = S.settings.wake_word || "Грок";
   if (sp.talking) return { ring: "talk", title: "Идёт разговор", text: "Говорите — пока разговор открыт, звать по имени не нужно" };
   if (!sp.mic) return { ring: "off", title: "Микрофон не подключён", text: sp.mic_why ? `Колонка не присылает звук: ${sp.mic_why}. Подробности — в «Журнале».` : "Колонка не присылает звук. Проверьте, что она включена и установка завершилась." };
   if (sp.wake_model && S.settings.wake_enabled) return { ring: "idle", title: `Жду фразу «${word}»`, text: `Скажите «${word}, …» или нажмите «Поговорить»` };

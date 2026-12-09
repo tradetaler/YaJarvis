@@ -21,7 +21,7 @@
   } from "./model.js";
 
   const TRIG_TYPES = [
-    { id: "phrases", icon: "mic", title: "Я скажу фразу", hint: "Запуск сразу после «Джарвис, …»" },
+    { id: "phrases", icon: "mic", title: "Я скажу фразу", hint: "Запуск сразу после «Грок, …»" },
     { id: "time", icon: "clock", title: "По времени", hint: "Каждый день или в нужные дни" },
     { id: "sun", icon: "sunrise", title: "Закат / рассвет", hint: "Автоматически по солнцу" },
     { id: "state", icon: "sensor", title: "Датчик / прибор", hint: "Дверь, движение, розетка…" },
@@ -856,7 +856,7 @@
     <div class="trig-cfg">
       {#if trigType === "phrases"}
         <div class="f">
-          <label for="rb-phrase">Скажите «Джарвис, …» и одну из этих фраз</label>
+          <label for="rb-phrase">Скажите «Грок, …» и одну из этих фраз</label>
           <div class="row nw">
             <input
               id="rb-phrase"

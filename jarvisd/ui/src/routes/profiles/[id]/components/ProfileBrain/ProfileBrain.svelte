@@ -156,7 +156,7 @@
       </div></div>
     {:else if engineReady && profile.engine === "gemini"}
       <div class="eng"><div class="f">
-        <span class="lbl">Модели Gemini {@html tip("Отметьте одну или несколько моделей. Джарвис начнёт с первой отмеченной; если на ней кончится лимит на всех ключах, сам перейдёт на следующую отмеченную. Неотмеченные модели не используются.")}</span>
+        <span class="lbl">Модели Gemini {@html tip("Отметьте одну или несколько моделей. Грок начнёт с первой отмеченной; если на ней кончится лимит на всех ключах, сам перейдёт на следующую отмеченную. Неотмеченные модели не используются.")}</span>
         <div class="gm-list" id="p-gmodels" role="group" aria-label="Модели Gemini">
           {#each models.geminiInfo as item (item.id)}
             {@const idx = (draft.geminiModels || []).indexOf(item.id)}
@@ -246,7 +246,7 @@
       <div class="stack">
         <label class="sw">
           <input type="checkbox" id="p-web" checked={profile.web_search} onchange={(e) => onedit({ web_search: e.currentTarget.checked })}>
-          <span class="tr"></span>Поиск в интернете {@html tip("Для погоды, новостей, курсов и всего свежего. Без него Джарвис знает только то, чему его научили. На бесплатном тарифе Gemini у поиска отдельный жёсткий лимит — если сразу упирается в квоту, попробуйте выключить.")}
+          <span class="tr"></span>Поиск в интернете {@html tip("Для погоды, новостей, курсов и всего свежего. Без него Грок знает только то, чему его научили. На бесплатном тарифе Gemini у поиска отдельный жёсткий лимит — если сразу упирается в квоту, попробуйте выключить.")}
         </label>
       </div>
     {/if}
@@ -257,13 +257,13 @@
           <input type="number" id="p-stt-silence" min="0.4" max="5" step="0.1" bind:value={sttSilence} oninput={onchange}>
         </div>
         <div class="f">
-          <label for="p-idle">Конец разговора после ответа, с {@html tip("Если вы оба молчите столько секунд, разговор закрывается и колонка снова ждёт «Джарвис». Пока разговор открыт, звать по имени не нужно.")}</label>
+          <label for="p-idle">Конец разговора после ответа, с {@html tip("Если вы оба молчите столько секунд, разговор закрывается и колонка снова ждёт «Грок». Пока разговор открыт, звать по имени не нужно.")}</label>
           <input type="number" id="p-idle" min="2" max="60" step="0.5" bind:value={idle} oninput={onchange}>
         </div>
       </div>
     {:else}
       <div class="f narrow">
-        <label for="p-idle">Конец разговора после ответа, с {@html tip("Если вы оба молчите столько секунд, разговор закрывается и колонка снова ждёт «Джарвис». Пока разговор открыт, звать по имени не нужно.")}</label>
+        <label for="p-idle">Конец разговора после ответа, с {@html tip("Если вы оба молчите столько секунд, разговор закрывается и колонка снова ждёт «Грок». Пока разговор открыт, звать по имени не нужно.")}</label>
         <input type="number" id="p-idle" min="2" max="60" step="0.5" bind:value={idle} oninput={onchange}>
       </div>
     {/if}

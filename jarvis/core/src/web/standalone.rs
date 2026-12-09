@@ -252,7 +252,7 @@ pub async fn no_alice(State(app): State<App>, Json(v): Json<Value>) -> Response 
     };
     // Микрофон без Алисы ведёт jarvis-vqe; без него колонка осталась бы совсем без микрофона.
     if enabled && cfg!(unix) && app.data_dir.join("jarvisd.sh").is_file() && !app.data_dir.join("jarvis-vqe").is_file() {
-        return bad("Режим без Алисы пока недоступен на этой колонке: нет модуля микрофона jarvis-vqe. Без Алисы Джарвис перестал бы слышать.");
+        return bad("Режим без Алисы пока недоступен на этой колонке: нет модуля микрофона jarvis-vqe. Без Алисы Грок перестал бы слышать.");
     }
     if let Err(e) = app.store.update(|s| -> Result<(), std::io::Error> {
         s.standalone_no_alice = enabled;
