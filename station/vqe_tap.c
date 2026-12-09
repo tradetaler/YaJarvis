@@ -496,6 +496,54 @@ static void capture_alsa(void *pcm, const void *interleaved, const void **nonint
     }
 }
 
+static unsigned int sample_peak(const float *data, size_t frames) {
+    float max = 0.0f;
+    size_t lim = frames < 160 ? frames : 160;
+    for (size_t i = 0; i < lim; i++) {
+        float sample = data[i];
+        if (sample < 0.0f) sample = -sample;
+        if (sample > max) max = sample;
+    }
+    if (max >= 1.0f) return 32767;
+    return (unsigned int)(max * 32768.0f);
+}
+
+/* vqe_0 на Станции 2 часто весь из нулей, пока Алиса сама не слушает.
+ * Тогда берём сырой микрофон 1:0 — он живой, раз Алиса отвечает. */
+static void send_audible(void *engine, const float *data, size_t frames) {
+    typedef void *(*set_asr_fn)(void *, unsigned char);
+    static set_asr_fn set_asr;
+    static int asr_ready;
+    static int asr_tries;
+    static int used_raw;
+    unsigned int peak = sample_peak(data, frames);
+    if (peak >= 40) {
+        send_pcm_dgram(sock, &dest, dest_len, data, frames, gain);
+        return;
+    }
+    if (!asr_ready) {
+        set_asr = (set_asr_fn)dlsym(RTLD_NEXT, "YandexVqeC_SetASRMode");
+        asr_ready = 1;
+    }
+    if (set_asr && engine && asr_tries < 4) {
+        (void)set_asr(engine, 1);
+        asr_tries++;
+        append_diag_line("asr mode on\n", sizeof("asr mode on\n") - 1);
+    }
+    const float *raw = NULL;
+    size_t raw_frames = 0;
+    void *raw_err = real_output(engine, 1, 0, &raw, &raw_frames);
+    if (!raw_err && raw && raw_frames > 0 && raw_frames <= 4096 && sample_peak(raw, raw_frames) > peak) {
+        if (!used_raw) {
+            used_raw = 1;
+            append_diag_line("vqe_0 silent, mic=1:0\n", sizeof("vqe_0 silent, mic=1:0\n") - 1);
+        }
+        send_pcm_dgram(sock, &dest, dest_len, raw, raw_frames, gain);
+        return;
+    }
+    send_pcm_dgram(sock, &dest, dest_len, data, frames, gain);
+}
+
 void *YandexVqeC_GetOutputChannelData(void *engine, unsigned int kind, unsigned int index,
                                       const float **data, size_t *frames) {
     int saved = errno;
@@ -513,7 +561,7 @@ void *YandexVqeC_GetOutputChannelData(void *engine, unsigned int kind, unsigned 
             __atomic_store_n(&vqe_seen, 1, __ATOMIC_RELAXED);
             note_channel(kind, index, *frames);
             if (kind == want_kind && index == want_index) {
-                send_pcm_dgram(sock, &dest, dest_len, *data, *frames, gain);
+                send_audible(engine, *data, *frames);
             } else if (raw_sock >= 0 && kind == 1 && index == 0) {
                 send_pcm_dgram(raw_sock, &raw_dest, raw_dest_len, *data, *frames, 1.0f);
             }
