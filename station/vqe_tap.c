@@ -498,7 +498,7 @@ static void capture_alsa(void *pcm, const void *interleaved, const void **nonint
 
 static unsigned int sample_peak(const float *data, size_t frames) {
     float max = 0.0f;
-    size_t lim = frames < 160 ? frames : 160;
+    size_t lim = frames < 4096 ? frames : 4096;
     for (size_t i = 0; i < lim; i++) {
         float sample = data[i];
         if (sample < 0.0f) sample = -sample;
@@ -508,40 +508,124 @@ static unsigned int sample_peak(const float *data, size_t frames) {
     return (unsigned int)(max * 32768.0f);
 }
 
-/* vqe_0 на Станции 2 часто весь из нулей, пока Алиса сама не слушает.
- * Тогда берём сырой микрофон 1:0 — он живой, раз Алиса отвечает. */
+/* Речь в очищенном канале. Пик 100 — это ещё не голос, а остаток тишины:
+ * из-за порога 40 сырой микрофон так и не включался. */
+#define SPEECH_PEAK 1500u
+
+static void free_vqe_err(void *err) {
+    typedef void (*err_free_fn)(void *);
+    static err_free_fn free_err;
+    static int ready;
+    if (!err) return;
+    if (!ready) {
+        free_err = (err_free_fn)dlsym(RTLD_NEXT, "YandexVqeC_Error_Free");
+        ready = 1;
+    }
+    if (free_err) free_err(err);
+}
+
+static float kept[4096];
+
+static void keep(const float *data, size_t frames) {
+    if (frames > 4096) frames = 4096;
+    memcpy(kept, data, frames * sizeof(float));
+}
+
+static const float *louder_channel(void *engine, size_t *out_n, unsigned int *out_peak, int *out_kind) {
+    size_t best_n = *out_n;
+    unsigned int best_peak = *out_peak;
+    int best_kind = -1;
+    static const unsigned int kinds[] = {1, 0, 2, 3, 4, 5, 7, 8};
+    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        const float *data = NULL;
+        size_t frames = 0;
+        void *err = real_output(engine, kinds[i], 0, &data, &frames);
+        if (err || !data || frames == 0 || frames > 4096) {
+            free_vqe_err(err);
+            continue;
+        }
+        unsigned int peak = sample_peak(data, frames);
+        if (peak > best_peak) {
+            keep(data, frames);
+            best_n = frames;
+            best_peak = peak;
+            best_kind = (int)kinds[i];
+        }
+    }
+    *out_n = best_n;
+    *out_peak = best_peak;
+    *out_kind = best_kind;
+    return kept;
+}
+
+/* vqe_0 на Станции 2 тихий, пока Алиса сама не слушает. Берём канал громче и поднимаем его. */
 static void send_audible(void *engine, const float *data, size_t frames) {
     typedef void *(*set_asr_fn)(void *, unsigned char);
     static set_asr_fn set_asr;
     static int asr_ready;
     static int asr_tries;
-    static int used_raw;
+    static int locked_kind = -1;
+    static int noted;
     unsigned int peak = sample_peak(data, frames);
-    if (peak >= 40) {
-        send_pcm_dgram(sock, &dest, dest_len, data, frames, gain);
-        return;
-    }
-    if (!asr_ready) {
-        set_asr = (set_asr_fn)dlsym(RTLD_NEXT, "YandexVqeC_SetASRMode");
-        asr_ready = 1;
-    }
-    if (set_asr && engine && asr_tries < 4) {
-        (void)set_asr(engine, 1);
-        asr_tries++;
-        append_diag_line("asr mode on\n", sizeof("asr mode on\n") - 1);
-    }
-    const float *raw = NULL;
-    size_t raw_frames = 0;
-    void *raw_err = real_output(engine, 1, 0, &raw, &raw_frames);
-    if (!raw_err && raw && raw_frames > 0 && raw_frames <= 4096 && sample_peak(raw, raw_frames) > peak) {
-        if (!used_raw) {
-            used_raw = 1;
-            append_diag_line("vqe_0 silent, mic=1:0\n", sizeof("vqe_0 silent, mic=1:0\n") - 1);
+    const float *send = data;
+    size_t send_n = frames;
+    unsigned int send_peak = peak;
+    int kind = -1;
+    if (peak < SPEECH_PEAK && engine && real_output) {
+        if (!asr_ready) {
+            set_asr = (set_asr_fn)dlsym(RTLD_NEXT, "YandexVqeC_SetASRMode");
+            asr_ready = 1;
         }
-        send_pcm_dgram(sock, &dest, dest_len, raw, raw_frames, gain);
-        return;
+        if (set_asr && asr_tries < 4) {
+            free_vqe_err(set_asr(engine, 1));
+            asr_tries++;
+        }
+        if (locked_kind >= 0) {
+            const float *alt = NULL;
+            size_t alt_n = 0;
+            void *err = real_output(engine, (unsigned int)locked_kind, 0, &alt, &alt_n);
+            if (!err && alt && alt_n > 0 && alt_n <= 4096) {
+                unsigned int alt_peak = sample_peak(alt, alt_n);
+                if (alt_peak > send_peak) {
+                    keep(alt, alt_n);
+                    send = kept;
+                    send_n = alt_n;
+                    send_peak = alt_peak;
+                    kind = locked_kind;
+                }
+            } else {
+                free_vqe_err(err);
+            }
+        }
+        if (send_peak < SPEECH_PEAK) {
+            size_t alt_n = send_n;
+            unsigned int alt_peak = send_peak;
+            int alt_kind = -1;
+            keep(send, send_n);
+            const float *alt = louder_channel(engine, &alt_n, &alt_peak, &alt_kind);
+            if (alt_peak > send_peak) {
+                send = alt;
+                send_n = alt_n;
+                send_peak = alt_peak;
+                kind = alt_kind;
+                if (kind >= 0 && alt_peak >= SPEECH_PEAK) locked_kind = kind;
+            }
+        }
+        if (!noted && kind >= 0 && send_peak >= SPEECH_PEAK) {
+            noted = 1;
+            char line[64];
+            int n = snprintf(line, sizeof line, "mic channel %d peak %u\n", kind, send_peak);
+            if (n > 0) append_diag_line(line, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
+        }
+    } else if (peak >= SPEECH_PEAK) {
+        locked_kind = -1;
     }
-    send_pcm_dgram(sock, &dest, dest_len, data, frames, gain);
+    float boost = 1.0f;
+    if (send_peak >= 80 && send_peak < 8000) {
+        boost = 8000.0f / (float)send_peak;
+        if (boost > 30.0f) boost = 30.0f;
+    }
+    send_pcm_dgram(sock, &dest, dest_len, send, send_n, gain * boost);
 }
 
 void *YandexVqeC_GetOutputChannelData(void *engine, unsigned int kind, unsigned int index,

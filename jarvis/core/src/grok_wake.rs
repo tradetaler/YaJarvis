@@ -219,14 +219,14 @@ pub fn speech_for_stt(pcm: &[i16]) -> Vec<i16> {
     let mut hot: Vec<u32> = pcm
         .chunks(160)
         .map(|frame| frame.iter().map(|sample| u32::from(sample.unsigned_abs())).sum::<u32>() / frame.len() as u32)
-        .filter(|level| *level >= 40)
+        .filter(|level| *level >= 15)
         .collect();
     if hot.len() < 3 {
         return Vec::new();
     }
     hot.sort_unstable();
     let speech_level = hot[hot.len() * 3 / 4].max(1);
-    let gain = (4_000.0 / speech_level as f32).clamp(1.0, 20.0);
+    let gain = (8_000.0 / speech_level as f32).clamp(1.0, 40.0);
     let boosted: Vec<i16> = pcm
         .iter()
         .map(|sample| ((*sample as f32) * gain).clamp(-32767.0, 32767.0) as i16)
