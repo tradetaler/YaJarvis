@@ -708,7 +708,7 @@ pub fn parse_voice_command(text: &str, now: &jiff::Zoned) -> Option<TimerCmd> {
     let mut words: Vec<&str> = raw.split_whitespace().collect();
     while words
         .first()
-        .is_some_and(|w| matches!(*w, "эй" | "слушай" | "так" | "ну" | "джарвис" | "jarvis" | "пожалуйста"))
+        .is_some_and(|w| matches!(*w, "эй" | "слушай" | "так" | "ну" | "грок" | "grok" | "джарвис" | "jarvis" | "пожалуйста"))
     {
         words.remove(0);
     }

@@ -1223,7 +1223,7 @@ impl Engine {
                         } else {
                             batch.reset();
                         }
-                        if live.is_none() && !busy && hit {
+                        if live.is_none() && !busy && hit && !e.store.with(|s| s.active_profile().engine == "grok") {
                             let p = det.wake_prob();
                             det.reset(); // хвост этого же слова не должен сработать ещё раз
                             e.trigger_with_wake("слово", p, wake_id);
@@ -1352,9 +1352,11 @@ impl Engine {
                         e.noise.lock().unwrap().observe(&raw);
                     }
                     if hit {
-                        // Эхо ответа часто похоже на «Джарвис». Пока колонка говорит, сбрасываем
-                        // срабатывание и не трогаем плеер, иначе чтение из чата обрывается.
-                        if accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing()) {
+                        // Встроенная модель слышит только «Джарвис». Для Грока слово проверяет распознавание.
+                        let grok = e.store.with(|s| s.active_profile().engine == "grok");
+                        if grok {
+                            det.reset();
+                        } else if accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing()) {
                             let p = det.wake_prob();
                             det.reset();
                             e.trigger("слово", p);
@@ -1799,6 +1801,7 @@ impl Engine {
         let mut text = s.prompt_text(&p.prompt);
         if p.prompt == "jarvis" || p.prompt == "bro" {
             text = text.replacen("Ты — Джарвис", &format!("Ты — «{phrase}»"), 1);
+            text = text.replacen("Ты — Грок", &format!("Ты — «{phrase}»"), 1);
         }
         let persona = text.clone();
         let n = lang_name(&s.language);
@@ -3742,7 +3745,7 @@ impl Engine {
         if t.is_empty() {
             return None;
         }
-        let bare = t.strip_prefix("джарвис ").unwrap_or(&t);
+        let bare = t.strip_prefix("грок ").or_else(|| t.strip_prefix("джарвис ")).unwrap_or(&t);
         let list = self.phrases.list.lock().unwrap();
         list.iter()
             .find(|p| {

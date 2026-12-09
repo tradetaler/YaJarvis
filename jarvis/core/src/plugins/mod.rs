@@ -35,8 +35,14 @@ pub fn compiled_modules() -> Vec<String> { modules::manifests().into_iter().map(
 
 pub fn command_text(text: &str) -> String {
     let normalized = crate::fastcmd::norm_text(text);
-    normalized.strip_prefix("джарвис ").or_else(|| normalized.strip_prefix("jarvis "))
-        .unwrap_or(&normalized).trim().into()
+    normalized
+        .strip_prefix("грок ")
+        .or_else(|| normalized.strip_prefix("grok "))
+        .or_else(|| normalized.strip_prefix("джарвис "))
+        .or_else(|| normalized.strip_prefix("jarvis "))
+        .unwrap_or(&normalized)
+        .trim()
+        .into()
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -185,7 +191,7 @@ impl Manifest {
         if !self.wake_phrase.is_empty() {
             if self.wake_phrase.chars().count() > 48 || !self.wake_phrase.chars().any(char::is_alphabetic)
                 || self.wake_phrase != crate::fastcmd::norm_text(&self.wake_phrase)
-                || matches!(self.wake_phrase.as_str(), "джарвис" | "алиса")
+                || matches!(self.wake_phrase.as_str(), "грок" | "grok" | "джарвис" | "алиса")
             {
                 return Err("wake_phrase должна содержать слово и совпадать с нормализованной фразой (до 48 знаков)".into());
             }

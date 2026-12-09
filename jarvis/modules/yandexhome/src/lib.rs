@@ -383,7 +383,7 @@ fn bare(s: &str) -> String {
     let mut words: Vec<_> = n.split_whitespace().collect();
     while words
         .first()
-        .is_some_and(|w| ["эй", "слушай", "так", "ну", "джарвис", "jarvis"].contains(w))
+        .is_some_and(|w| ["эй", "слушай", "так", "ну", "грок", "grok", "джарвис", "jarvis"].contains(w))
     {
         words.remove(0);
     }

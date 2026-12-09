@@ -52,7 +52,9 @@ fn match_phrase_text<'a>(raw: &str, pairs: &'a [(String, String)]) -> Option<(&'
     }
     if let Some((orig, p_norm)) = pairs.iter().find(|(_, pn)| *pn == t) {
         Some((orig.as_str(), p_norm.as_str(), 0))
-    } else if let Some(rest) = t.strip_prefix("джарвис ")
+    } else if let Some(rest) = t
+        .strip_prefix("грок ")
+        .or_else(|| t.strip_prefix("джарвис "))
         && let Some((orig, p_norm)) = pairs.iter().find(|(_, pn)| *pn == rest)
     {
         Some((orig.as_str(), p_norm.as_str(), 1))
@@ -68,7 +70,11 @@ fn could_become(raw: &str, pairs: &[(String, String)]) -> bool {
         return true;
     }
     let t = norm(raw);
-    let t = t.strip_prefix("джарвис").map(str::trim).unwrap_or(&t);
+    let t = t
+        .strip_prefix("грок")
+        .or_else(|| t.strip_prefix("джарвис"))
+        .map(str::trim)
+        .unwrap_or(&t);
     let words: Vec<&str> = t.split_whitespace().collect();
     let Some((last, head)) = words.split_last() else { return true };
     pairs.iter().any(|(_, pn)| {

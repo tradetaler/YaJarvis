@@ -98,7 +98,7 @@ pub fn interpret(text: &str, follow: bool) -> Heard {
     while parts.first().is_some_and(|w| matches!(*w, "эй" | "слушай" | "ну" | "так")) {
         parts.remove(0);
     }
-    let named = parts.first().is_some_and(|w| matches!(*w, "грок" | "grok" | "грокк" | "джарвис" | "жарвис" | "jarvis"));
+    let named = parts.first().copied().is_some_and(crate::fastcmd::grok_name);
     if named {
         parts.remove(0);
     } else if !follow {
@@ -213,12 +213,10 @@ mod tests {
         }
         assert!(matches!(interpret("Грок", false), Heard::Wake));
         assert!(matches!(interpret("Grok", false), Heard::Wake));
-        assert!(matches!(interpret("джарвис", false), Heard::Wake));
-        match interpret("Джарвис, который час", false) {
-            Heard::Ask(q) => assert_eq!(q, "который час"),
-            other => panic!("не вопрос: {other:?}"),
-        }
-        match interpret("эй джарвис какая погода", false) {
+        assert!(matches!(interpret("крок который час", false), Heard::Ask(_)));
+        assert!(matches!(interpret("джарвис", false), Heard::Ignore));
+        assert!(matches!(interpret("Джарвис, который час", false), Heard::Ignore));
+        match interpret("эй грок какая погода", false) {
             Heard::Ask(q) => assert_eq!(q, "какая погода"),
             other => panic!("не вопрос: {other:?}"),
         }

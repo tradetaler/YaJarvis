@@ -4,7 +4,7 @@
 use regex_lite::Regex;
 use std::sync::LazyLock;
 
-const LEAD: &str = r"^(?:(?:эй|слушай|так|ну)\s+)?(?:джарвис\s+)?";
+const LEAD: &str = r"^(?:(?:эй|слушай|так|ну)\s+)?(?:(?:джарвис|грок|grok)\s+)?";
 const L: &str = "[а-яa-z]";
 
 macro_rules! re {
@@ -20,8 +20,8 @@ re!(COLOR, format!(
 re!(LEAD_RE, LEAD);
 // Короткая команда завершения разговора. Просьба остановить музыку распознаётся отдельно.
 re!(STOP, concat!(
-    r"^(?:(?:джарвис|эй|ну|так|все|спасибо|пожалуйста)\s+)*(?:стоп|stop|хватит|замолчи|заткнись|остановись|отбой|тихо|умолкни|прекрати|достаточно|пока|",
-    r"(?:закрой|закончи|заверши|выключи)\s+(?:чат|разговор|диалог)|на этом все|можешь идти|свободен)(?:\s+(?:джарвис|уже|все|пожалуйста|спасибо))*$"
+    r"^(?:(?:джарвис|грок|grok|эй|ну|так|все|спасибо|пожалуйста)\s+)*(?:стоп|stop|хватит|замолчи|заткнись|остановись|отбой|тихо|умолкни|прекрати|достаточно|пока|",
+    r"(?:закрой|закончи|заверши|выключи)\s+(?:чат|разговор|диалог)|на этом все|можешь идти|свободен)(?:\s+(?:джарвис|грок|grok|уже|все|пожалуйста|спасибо))*$"
 ));
 re!(STOP_ALL, r"(?:^|\s)(?:стоп|stop|остановись|прекрати)(?:\s|$)");
 re!(HOME_WORDS, r"(свет|ламп|люстр|лент|торшер|пылесос|пылик|робот|кондиц|кондей|кондер|розетк|увлажнит|очистит|чайник|телевизор|яркост|сценари|штор|занавес|обогрев|вентилятор|температур)");
@@ -269,6 +269,14 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     prev[rb.len()]
 }
 
+/// Слово похоже на «Грок»: так его часто слышит распознавание.
+pub fn grok_name(w: &str) -> bool {
+    matches!(
+        w,
+        "грок" | "grok" | "грокк" | "крок" | "грог" | "граг" | "гроки" | "grock" | "грокс"
+    )
+}
+
 /// Слово похоже на «Джарвис» (для первых слов фразы, где имя и должно стоять).
 pub fn name_like(w: &str) -> bool {
     let w = w.to_lowercase().replace('ž', "zh").replace('š', "sh");
@@ -313,8 +321,19 @@ pub fn canon_name(text: &str) -> String {
 pub fn command_for_phrase(text: &str, phrase: &str) -> String {
     let normal = norm_text(text);
     let name = norm_text(phrase);
-    if name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) {
+    if name == "джарвис" {
         return canon_name(text);
+    }
+    if name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) {
+        let n = norm_text(text);
+        let mut words: Vec<&str> = n.split_whitespace().collect();
+        while words.first().is_some_and(|w| matches!(*w, "эй" | "слушай" | "ну" | "так")) {
+            words.remove(0);
+        }
+        if words.first().copied().is_some_and(grok_name) {
+            words.remove(0);
+        }
+        return words.join(" ");
     }
     if name.is_empty() {
         return text.into();
@@ -420,6 +439,9 @@ mod tests {
         assert_eq!(command_for_phrase("Стоп, Орион", "Орион"), "стоп");
         assert_eq!(command_for_phrase("Ориончики с Марса", "Орион"), "Ориончики с Марса");
         assert_eq!(command_for_phrase("Чарлис, выключи свет", "Джарвис"), "джарвис выключи свет");
+        assert_eq!(command_for_phrase("Грок, выключи свет", "Грок"), "выключи свет");
+        assert_eq!(command_for_phrase("крок стоп", "Грок"), "стоп");
+        assert!(is_stop("грок стоп"));
     }
 
     #[test]

@@ -1122,7 +1122,7 @@ mod tests {
 
         // Switch back by exact profile id ("p1").
         let msg_back = tools.call("switch_profile", r#"{"profile":"p1"}"#).await;
-        assert!(msg_back.contains("Джарвис"));
+        assert!(msg_back.contains("Грок"));
         assert_eq!(store.with(|s| s.active.clone()), "p1");
 
         // Ambiguous partial match reports all candidates instead of guessing.

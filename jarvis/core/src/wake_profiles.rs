@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const DEFAULT_PHRASE: &str = "Джарвис";
+pub const DEFAULT_PHRASE: &str = "Грок";
 pub const TUNED_MODEL: &str = "plugins/training/data/wake.bin.tuned";
 pub const TUNED_PREV: &str = "plugins/training/data/wake.bin.tuned.prev";
 pub const MAX_MODEL: usize = 4 << 20;

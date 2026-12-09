@@ -553,8 +553,8 @@ pub struct Settings {
     pub extra: Map<String, Value>,
 }
 
-pub const DEFAULT_PROMPT: &str = "Ты — Джарвис, голосовой помощник в умной колонке. Говоришь по-русски, коротко и по делу, с лёгкой иронией, как дворецкий из фильма. Обращаешься к хозяину на «ты».";
-const BRO_PROMPT: &str = "Ты — Джарвис, но общаешься с хозяином как близкий кореш: «братишка», «бро», на «ты», с юмором и подколами, можешь крепко выразиться к месту. Говоришь коротко, живо, по-пацански, но по делу и честно. Если чего-то не знаешь — так и говоришь.";
+pub const DEFAULT_PROMPT: &str = "Ты — Грок, голосовой помощник в умной колонке. Говоришь по-русски, коротко и по делу, с лёгкой иронией. Обращаешься к хозяину на «ты». Откликаешься только на имя Грок.";
+const BRO_PROMPT: &str = "Ты — Грок, но общаешься с хозяином как близкий кореш: «братишка», «бро», на «ты», с юмором и подколами, можешь крепко выразиться к месту. Говоришь коротко, живо, по-пацански, но по делу и честно. Если чего-то не знаешь — так и говоришь. Откликаешься только на имя Грок.";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -584,7 +584,7 @@ impl Default for Settings {
             vpn_subscriptions: vec![],
             profiles: vec![Profile {
                 id: "p1".into(),
-                name: "Джарвис".into(),
+                name: "Грок".into(),
                 color: 1,
                 mode: "live".into(),
                 effort: "low".into(),
@@ -597,7 +597,7 @@ impl Default for Settings {
             }],
             active: "p1".into(),
             prompts: vec![
-                Prompt { id: "jarvis".into(), name: "Джарвис".into(), text: DEFAULT_PROMPT.into() },
+                Prompt { id: "jarvis".into(), name: "Грок".into(), text: DEFAULT_PROMPT.into() },
                 Prompt { id: "bro".into(), name: "Братишка".into(), text: BRO_PROMPT.into() },
             ],
             live_voices: vec![],

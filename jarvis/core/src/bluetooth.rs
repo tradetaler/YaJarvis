@@ -32,7 +32,7 @@ pub fn parse_bt_command(text: &str) -> Option<bool> {
     let mut words: Vec<&str> = norm_s.split_whitespace().collect();
     while words
         .first()
-        .is_some_and(|w| matches!(*w, "эй" | "слушай" | "так" | "ну" | "джарвис" | "jarvis" | "пожалуйста" | "давай" | "а"))
+        .is_some_and(|w| matches!(*w, "эй" | "слушай" | "так" | "ну" | "грок" | "grok" | "джарвис" | "jarvis" | "пожалуйста" | "давай" | "а"))
     {
         words.remove(0);
     }
