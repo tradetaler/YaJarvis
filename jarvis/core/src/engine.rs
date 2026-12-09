@@ -370,6 +370,14 @@ pub fn loud(pcm: &[i16]) -> bool {
     pcm.iter().any(|&v| !(-600..=600).contains(&v))
 }
 
+fn frame_voiced(pcm: &[i16]) -> bool {
+    if pcm.is_empty() {
+        return false;
+    }
+    let mean = pcm.iter().map(|sample| u32::from(sample.unsigned_abs())).sum::<u32>() / pcm.len() as u32;
+    mean > 45
+}
+
 const PLAYBACK_TAIL_GRACE: Duration = Duration::from_millis(250);
 
 /// Шлюз перебивания: пока Джарвис говорит, в облако идёт живой микрофон только когда в комнате
@@ -1602,12 +1610,17 @@ impl Engine {
     /// тем же путём, что и чат. Живой сокет на Станции 2 звук не отдаёт.
     fn grok_spoken_turn(self: &Arc<Self>, preroll: Vec<i16>) -> Option<crate::voice_error::VoiceFailure> {
         let extra = self.take_question_audio();
-        let mut pcm = if preroll.len() > RATE * 3 {
-            preroll[preroll.len() - RATE * 3..].to_vec()
+        let pcm = if crate::grok_wake::speech_for_stt(&extra).len() >= RATE / 5 {
+            extra
         } else {
-            preroll
+            let mut pcm = if preroll.len() > RATE * 3 {
+                preroll[preroll.len() - RATE * 3..].to_vec()
+            } else {
+                preroll
+            };
+            pcm.extend(extra);
+            pcm
         };
-        pcm.extend(extra);
         if pcm.len() < RATE / 4 {
             log::info!("грок: после слова речи нет — гашу кольцо");
             self.leds.set(Mode::Off);
@@ -1642,33 +1655,36 @@ impl Engine {
 
     fn take_question_audio(&self) -> Vec<i16> {
         let started = Instant::now();
-        let start_len = self.st.lock().unwrap().hold.len();
-        let mut last_len = start_len;
-        let mut last_growth = Instant::now();
-        let mut started_speech = false;
+        let mut voiced = false;
+        let mut quiet_for = Duration::ZERO;
+        let mut tick = Instant::now();
         loop {
             if self.st.lock().unwrap().aborted {
                 let mut st = self.st.lock().unwrap();
                 st.holding = false;
                 return Vec::new();
             }
-            let len = self.st.lock().unwrap().hold.len();
-            if len > last_len {
-                last_len = len;
-                last_growth = Instant::now();
-                if len > start_len.saturating_add(RATE / 5) {
-                    started_speech = true;
-                }
+            let speech = {
+                let st = self.st.lock().unwrap();
+                st.hold.len() >= 320 && frame_voiced(&st.hold[st.hold.len() - 320..])
+            };
+            let now = Instant::now();
+            let step = now.saturating_duration_since(tick);
+            tick = now;
+            if speech {
+                voiced = true;
+                quiet_for = Duration::ZERO;
+            } else {
+                quiet_for = quiet_for.saturating_add(step);
             }
-            if crate::grok_wake::utterance_done(started_speech, last_growth.elapsed(), started.elapsed()) {
+            if crate::grok_wake::utterance_done(voiced, quiet_for, started.elapsed()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(40));
         }
         let mut st = self.st.lock().unwrap();
         st.holding = false;
-        let pcm = st.hold.clone();
-        st.hold.clear();
+        let pcm = std::mem::take(&mut st.hold);
         pcm
     }
 

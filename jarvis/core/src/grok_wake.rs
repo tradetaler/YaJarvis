@@ -98,14 +98,14 @@ pub fn interpret(text: &str, follow: bool) -> Heard {
     while parts.first().is_some_and(|w| matches!(*w, "эй" | "слушай" | "ну" | "так")) {
         parts.remove(0);
     }
-    let named = parts.first().copied().is_some_and(crate::fastcmd::grok_name);
-    if named {
-        parts.remove(0);
+    let named_at = parts.iter().take(3).position(|w| crate::fastcmd::grok_name(w));
+    if let Some(index) = named_at {
+        parts.drain(..=index);
     } else if !follow {
         return Heard::Ignore;
     }
     if parts.is_empty() {
-        if named || follow { Heard::Wake } else { Heard::Ignore }
+        if named_at.is_some() || follow { Heard::Wake } else { Heard::Ignore }
     } else {
         Heard::Ask(parts.join(" "))
     }
@@ -119,7 +119,7 @@ pub fn utterance_done(started: bool, quiet_for: Duration, waited: Duration) -> b
     if started && quiet_for >= Duration::from_millis(650) {
         return true;
     }
-    !started && waited >= Duration::from_millis(2200)
+    !started && waited >= Duration::from_millis(4500)
 }
 
 /// Голос готового файла. Неизвестное имя из других провайдеров заменяется на ara.
@@ -139,10 +139,16 @@ pub fn tts_voice(voice: &str) -> &'static str {
 }
 
 pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
-    if key.is_empty() || pcm.len() < RATE / 5 {
-        return Heard::Ignore;
+    let peak = pcm.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+    let speech = speech_for_stt(pcm);
+    if key.is_empty() {
+        return Heard::Fail("нет ключа".into());
     }
-    let audio = B64.encode(wav_bytes(pcm));
+    if speech.len() < RATE / 5 {
+        log::info!("грок: микрофон тихий, пик {peak}");
+        return Heard::Fail(format!("микрофон тихий, пик {peak}"));
+    }
+    let audio = B64.encode(wav_bytes(&speech));
     let Ok(provider) = host.provider("grok") else {
         log::info!("грок: нет подключения");
         return Heard::Ignore;
@@ -168,16 +174,69 @@ pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
             return Heard::Fail(err);
         }
     };
-    let text = response["text"]
-        .as_str()
-        .or_else(|| response["transcript"].as_str())
-        .or_else(|| response.as_str())
-        .unwrap_or("");
-    if !text.is_empty() {
+    let text = transcript(&response);
+    if text.is_empty() {
+        log::info!(
+            "грок: сервер вернул пусто, пик {peak}, {:.1} с",
+            speech.len() as f32 / RATE as f32
+        );
+    } else {
         log::info!("грок: распознано «{text}»");
     }
-    let heard = interpret(text, follow);
-    heard
+    interpret(&text, follow)
+}
+
+fn transcript(response: &serde_json::Value) -> String {
+    if let Some(text) = response["text"].as_str().map(str::trim).filter(|text| !text.is_empty()) {
+        return text.to_string();
+    }
+    if let Some(text) = response["transcript"].as_str().map(str::trim).filter(|text| !text.is_empty()) {
+        return text.to_string();
+    }
+    response["words"]
+        .as_array()
+        .map(|words| {
+            words
+                .iter()
+                .filter_map(|word| word["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+}
+
+/// Тихий канал VQE поднимаем до нормальной громкости и отрезаем тишину по краям.
+pub fn speech_for_stt(pcm: &[i16]) -> Vec<i16> {
+    if pcm.len() < 160 {
+        return Vec::new();
+    }
+    let mut hot: Vec<u32> = pcm
+        .chunks(160)
+        .map(|frame| frame.iter().map(|sample| u32::from(sample.unsigned_abs())).sum::<u32>() / frame.len() as u32)
+        .filter(|level| *level >= 40)
+        .collect();
+    if hot.len() < 3 {
+        return Vec::new();
+    }
+    hot.sort_unstable();
+    let speech_level = hot[hot.len() * 3 / 4].max(1);
+    let gain = (4_000.0 / speech_level as f32).clamp(1.0, 20.0);
+    let boosted: Vec<i16> = pcm
+        .iter()
+        .map(|sample| ((*sample as f32) * gain).clamp(-32767.0, 32767.0) as i16)
+        .collect();
+    let thresh = 160u16;
+    let Some(start) = boosted.iter().position(|sample| sample.unsigned_abs() > thresh) else {
+        return Vec::new();
+    };
+    let end = boosted
+        .iter()
+        .rposition(|sample| sample.unsigned_abs() > thresh)
+        .unwrap_or(start);
+    let pad = RATE / 25;
+    let from = start.saturating_sub(pad);
+    let to = (end + 1 + pad).min(boosted.len());
+    boosted[from..to].to_vec()
 }
 
 pub fn wav_bytes(pcm: &[i16]) -> Vec<u8> {
@@ -226,6 +285,10 @@ mod tests {
             other => panic!("не продолжение: {other:?}"),
         }
         assert!(matches!(interpret("который час", false), Heard::Ignore));
+        match interpret("привет грок который час", false) {
+            Heard::Ask(q) => assert_eq!(q, "который час"),
+            other => panic!("имя не в первом слове: {other:?}"),
+        }
     }
 
     #[test]
@@ -254,8 +317,21 @@ mod tests {
         assert!(!utterance_done(true, Duration::from_millis(200), Duration::from_secs(1)));
         assert!(utterance_done(true, Duration::from_millis(650), Duration::from_secs(2)));
         assert!(!utterance_done(false, Duration::from_secs(1), Duration::from_secs(1)));
-        assert!(utterance_done(false, Duration::from_secs(2), Duration::from_millis(2200)));
+        assert!(utterance_done(false, Duration::from_secs(2), Duration::from_millis(4500)));
         assert!(utterance_done(false, Duration::ZERO, Duration::from_secs(12)));
+    }
+
+    #[test]
+    fn quiet_station_speech_is_boosted_for_stt() {
+        let mut pcm = vec![8i16; RATE];
+        for sample in pcm.iter_mut().skip(RATE / 2).take(RATE / 4) {
+            *sample = 90;
+        }
+        let speech = speech_for_stt(&pcm);
+        assert!(speech.len() > RATE / 5, "речь обрезалась: {}", speech.len());
+        let peak = speech.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 1000, "тихое слово не усилено: {peak}");
+        assert!(speech_for_stt(&vec![10i16; RATE]).is_empty());
     }
 
     #[test]
