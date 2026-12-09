@@ -156,8 +156,14 @@ async fn fetch_official() -> Result<Vec<Value>, String> {
             Ok(items)
         }
         (Err(_), Ok(released)) => Ok(released),
-        (Err(error), Err(_)) => Err(error),
+        (Err(error), Err(_)) => embedded_official().map_err(|_| error),
     }
+}
+
+fn embedded_official() -> Result<Vec<Value>, String> {
+    let index = serde_json::from_str(include_str!("../../../../plugins/index.json"))
+        .map_err(|error| error.to_string())?;
+    official_items(&index)
 }
 
 fn set_native_versions(items: &mut [Value], released: &[Value]) {

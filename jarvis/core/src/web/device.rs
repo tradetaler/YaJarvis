@@ -38,6 +38,18 @@ async fn apply(app:App,new:Option<Bytes>)->Response{
 pub async fn model(State(app):State<App>,body:Bytes)->Response{if body.is_empty(){return bad("Пустой файл");}apply(app,Some(body)).await}
 pub async fn restore(State(app):State<App>)->Response{apply(app,None).await}
 
+pub async fn reboot()->Response{
+    tokio::spawn(async{
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        log::info!("колонка: перезагрузка из панели");
+        match tokio::process::Command::new("/sbin/reboot").status().await{
+            Ok(status) if status.success()=>{}
+            result=>log::error!("колонка: перезагрузка не запустилась: {result:?}"),
+        }
+    });
+    reply(StatusCode::OK,json!({"ok":true,"rebooting":true}))
+}
+
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn valid_model_can_be_installed_and_restored(){

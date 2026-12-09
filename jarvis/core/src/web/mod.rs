@@ -146,6 +146,7 @@ pub fn router(app: App) -> Router {
         .route("/api/logs", get(diagnostics::logs))
         .route("/api/logs/report", get(diagnostics::report))
         .route("/api/leds/preview", post(device::leds))
+        .route("/api/reboot", post(device::reboot))
         .route("/api/preview", post(talk::preview))
         .route("/api/preview/status", get(talk::preview_status))
         .route("/api/preview/cancel", post(talk::preview_cancel))

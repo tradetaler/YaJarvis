@@ -73,6 +73,7 @@
   let wakeReplies = $state.raw(S.wake_replies || null);
   let showWakeConfirm = $state(false);
   let wakeBusy = $state(false);
+  let rebooting = $state(false);
   let wakeTimer = null;
   let settings = $derived(state.settings);
   let word = $derived(profiles?.find((profile) => profile.id === selected)?.phrase || settings.wake_word || "Грок");
@@ -179,6 +180,18 @@
       if (!signal.aborted) toast(error.message, true);
     } finally {
       wakeBusy = false;
+    }
+  }
+
+  async function rebootSpeaker() {
+    if (rebooting || !confirm("Перезагрузить колонку? Алиса и Грок замолчат примерно на минуту.")) return;
+    rebooting = true;
+    try {
+      await api("POST", "/api/reboot");
+      toast("Колонка перезагружается. Панель откроется снова через минуту.");
+    } catch (error) {
+      if (!signal.aborted) toast(error.message, true);
+      rebooting = false;
     }
   }
 
@@ -560,3 +573,15 @@
 {@render settingSection("Подсветка",
   "Кольцо Грока. Цвета у каждого ассистента свои — в его настройках. У Алисы подсветка своя и не меняется",
   lightingFields)}
+
+{#snippet powerFields()}
+  <p class="note">Официальные плагины ставятся в разделе «Подключения», вкладка «Плагины»: погода, умный дом, музыка и остальные пакеты автора.</p>
+  <div class="row">
+    <button type="button" class="btn" disabled={rebooting} onclick={rebootSpeaker}>
+      {rebooting ? "Перезагружаю…" : "Перезагрузить колонку"}
+    </button>
+  </div>
+{/snippet}
+{@render settingSection("Питание",
+  "Полная перезагрузка станции. Нужна, если завис звук, подсветка или после установки плагина, который просит перезапуск",
+  powerFields)}

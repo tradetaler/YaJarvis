@@ -504,20 +504,84 @@ impl Host {
 
 async fn download_official_rust(id: &str, tmp_path: &Path) -> Result<(), String> {
     let asset = format!("plugin-{id}-{}.zip", super::arch());
-    let base = if let Some(base) = option_env!("JARVIS_PLUGIN_ASSETS") {
-        base.to_owned()
-    } else {
-        let tag = format!("v{}", crate::version());
-        format!("https://github.com/{}/releases/download/{tag}", crate::DEFAULT_REPO)
-    };
-    let sums = crate::net::download(&format!("{base}/SHA256SUMS"), 64 << 10).await
+    if let Some(base) = option_env!("JARVIS_PLUGIN_ASSETS") {
+        return fetch_checked_plugin(base, &asset, id, tmp_path).await;
+    }
+    let mut last = "Пакеты для этой версии недоступны".to_string();
+    for repo in plugin_package_repos() {
+        let tagged = tagged_release_base(repo, crate::version());
+        match fetch_checked_plugin(&tagged, &asset, id, tmp_path).await {
+            Ok(()) => return Ok(()),
+            Err(error) => last = error,
+        }
+        match fetch_latest_plugin(repo, &asset, id, tmp_path).await {
+            Ok(()) => return Ok(()),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+fn plugin_package_repos() -> Vec<&'static str> {
+    let mut repos = Vec::new();
+    if let Some(repo) = option_env!("JARVIS_UPDATE_REPO") {
+        if super::catalog::valid_repo(repo) {
+            repos.push(repo);
+        }
+    }
+    if !repos.contains(&crate::DEFAULT_REPO) {
+        repos.push(crate::DEFAULT_REPO);
+    }
+    repos
+}
+
+fn tagged_release_base(repo: &str, version: &str) -> String {
+    format!(
+        "https://github.com/{repo}/releases/download/v{}",
+        version.trim_start_matches('v')
+    )
+}
+
+async fn fetch_checked_plugin(base: &str, asset: &str, id: &str, tmp_path: &Path) -> Result<(), String> {
+    let sums = crate::net::download(&format!("{base}/SHA256SUMS"), 64 << 10)
+        .await
         .map_err(|error| format!("Пакеты для этой версии недоступны: {error}"))?;
     let sums = std::str::from_utf8(&sums).map_err(|_| "Неверный список контрольных сумм")?;
-    let expected = jarvis_station::checksum(sums, &asset).ok_or("Для этой архитектуры нет официального пакета")?;
+    let expected = jarvis_station::checksum(sums, asset).ok_or("Для этой архитектуры нет официального пакета")?;
     let actual = download_to_temp(&format!("{base}/{asset}"), ZIP_MAX, tmp_path).await?;
     if actual != expected {
         return Err("Контрольная сумма официального пакета не совпала".into());
     }
+    verify_official_zip(tmp_path, id)
+}
+
+async fn fetch_latest_plugin(repo: &str, asset: &str, id: &str, tmp_path: &Path) -> Result<(), String> {
+    let rel = crate::net::get_json(&format!("{}/repos/{repo}/releases/latest", super::catalog::github_api()))
+        .await
+        .map_err(|error| format!("релиз {repo}: {error}"))?;
+    let assets = rel.get("assets").and_then(|a| a.as_array()).cloned().unwrap_or_default();
+    let link = |name: &str| {
+        assets.iter().find_map(|item| {
+            (item.get("name").and_then(|v| v.as_str()) == Some(name))
+                .then(|| item.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("").to_string())
+                .filter(|url| !url.is_empty())
+        })
+    };
+    let sums_url = link("SHA256SUMS").ok_or("В последнем релизе нет списка пакетов")?;
+    let zip_url = link(asset).ok_or("Для этой архитектуры нет официального пакета")?;
+    let sums = crate::net::download(&sums_url, 64 << 10)
+        .await
+        .map_err(|error| format!("Пакеты недоступны: {error}"))?;
+    let sums = std::str::from_utf8(&sums).map_err(|_| "Неверный список контрольных сумм")?;
+    let expected = jarvis_station::checksum(sums, asset).ok_or("Для этой архитектуры нет официального пакета")?;
+    let actual = download_to_temp(&zip_url, ZIP_MAX, tmp_path).await?;
+    if actual != expected {
+        return Err("Контрольная сумма официального пакета не совпала".into());
+    }
+    verify_official_zip(tmp_path, id)
+}
+
+fn verify_official_zip(tmp_path: &Path, id: &str) -> Result<(), String> {
     let file = std::fs::File::open(tmp_path).map_err(|e| e.to_string())?;
     let mut zr = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|_| "это не zip-архив плагина".to_string())?;
     let plan = inspect_archive(&mut zr)?;
@@ -563,13 +627,25 @@ fn replace_package(tmp: &Path, dst: &Path, backup: &Path) -> std::io::Result<()>
 #[cfg(feature = "lua")]
 async fn download_official_lua(id: &str) -> Result<Vec<u8>, String> {
     if !valid_id(id) { return Err("Не указан плагин".into()); }
-    let manifest = crate::net::download(&super::catalog::official_url(&format!("{id}/plugin.json")), 64 << 10).await?;
+    let mut last = "Исходники официального плагина недоступны".to_string();
+    for repo in plugin_package_repos() {
+        match download_lua_from(repo, id).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+async fn download_lua_from(repo: &str, id: &str) -> Result<Vec<u8>, String> {
+    let file = |name: &str| format!("https://raw.githubusercontent.com/{repo}/main/plugins/{id}/{name}");
+    let manifest = crate::net::download(&file("plugin.json"), 64 << 10).await?;
     let m: Manifest = serde_json::from_slice(&manifest).map_err(|e| format!("plugin.json: {e}"))?;
     m.validate()?;
     if m.id != id || m.kind != "lua" || m.main != "main.lua" {
         return Err("Исходники не соответствуют запрошенному Lua-плагину".into());
     }
-    let script = crate::net::download(&super::catalog::official_url(&format!("{id}/main.lua")), 512 << 10).await?;
+    let script = crate::net::download(&file("main.lua"), 512 << 10).await?;
     let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, text) in [("plugin.json", manifest), ("main.lua", script)] {
         archive.start_file(name, zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
@@ -602,5 +678,14 @@ pub(super) mod tests {
         assert!(unpack(&bad).unwrap_err().contains("недопустимый путь"));
         let nomain = make_zip(&[("plugin.json", r#"{"id":"dice","name":"К","kind":"lua","category":"fun","main":"main.lua"}"#)]);
         assert!(unpack(&nomain).unwrap_err().contains("нет main.lua"));
+    }
+
+    #[test]
+    fn official_packages_prefer_the_firmware_release() {
+        let repos = plugin_package_repos();
+        assert_eq!(repos.last().copied(), Some(crate::DEFAULT_REPO));
+        let base = tagged_release_base(repos[0], "v0.10.50");
+        assert!(base.ends_with("/releases/download/v0.10.50"));
+        assert!(!base.contains("/vv"));
     }
 }
