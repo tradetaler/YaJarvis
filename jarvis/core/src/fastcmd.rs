@@ -271,7 +271,8 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 
 /// Слово похоже на «Грок»: так его часто слышит распознавание.
 pub fn grok_name(w: &str) -> bool {
-    matches!(
+    let w = w.trim();
+    if matches!(
         w,
         "грок"
             | "grok"
@@ -289,7 +290,21 @@ pub fn grok_name(w: &str) -> bool {
             | "грокс"
             | "брок"
             | "грокко"
-    )
+            | "грек"
+            | "крог"
+            | "гров"
+    ) {
+        return true;
+    }
+    // «срок», «друг», «урок» отличаются одной буквой, но это обычные слова.
+    const NOT_NAME: &[&str] = &[
+        "срок", "урок", "друг", "гром", "прок", "блок", "игрок", "крот", "грот", "грош", "рок", "дрог",
+    ];
+    if NOT_NAME.contains(&w) {
+        return false;
+    }
+    let n = w.chars().count();
+    (4..=6).contains(&n) && edit_distance(w, "грок") <= 1
 }
 
 /// Слово похоже на «Джарвис» (для первых слов фразы, где имя и должно стоять).
@@ -482,8 +497,9 @@ mod tests {
 
     #[test]
     fn only_grok_wakes() {
-        assert!(grok_name("грока") && grok_name("грог") && grok_name("брок"));
+        assert!(grok_name("грока") && grok_name("грог") && grok_name("брок") && grok_name("грек"));
         assert!(!grok_name("джарвис") && !grok_name("jarvis") && !grok_name("алиса"));
+        assert!(!grok_name("срок") && !grok_name("друг") && !grok_name("урок"));
         assert_eq!(command_for_phrase("Грок, который час", "Грок"), "который час");
         assert!(is_stop(&command_for_phrase("Грок, замолчи", "Грок")));
     }

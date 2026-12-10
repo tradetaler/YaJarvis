@@ -621,9 +621,10 @@ static void send_audible(void *engine, const float *data, size_t frames) {
         locked_kind = -1;
     }
     float boost = 1.0f;
-    if (send_peak >= 80 && send_peak < 8000) {
-        boost = 8000.0f / (float)send_peak;
-        if (boost > 30.0f) boost = 30.0f;
+    /* Пик ниже 400 — шум. Усиливать его в 30 раз нельзя: слово «Грок» тонет в фоне. */
+    if (send_peak >= 400 && send_peak < 5000) {
+        boost = 5000.0f / (float)send_peak;
+        if (boost > 8.0f) boost = 8.0f;
     }
     send_pcm_dgram(sock, &dest, dest_len, send, send_n, gain * boost);
 }

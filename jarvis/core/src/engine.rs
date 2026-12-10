@@ -1311,7 +1311,13 @@ impl Engine {
                     // Не глушим ухо, пока колонка сама говорит: VQE уже убрал эхо,
                     // а пользователь как раз говорит, когда кольцо горит.
                     if live.is_none() && e.store.wake_enabled() {
-                        if let Some(clip) = grok_ear.poll(&raw, Instant::now(), heard) {
+                        let ear_loud = heard
+                            || peak(&raw) > f64::from((activity.background() * 2.2).max(140.0));
+                        if grok_ear.listening() && !e.player.playing() && !e.saying.load(Ordering::Relaxed) {
+                            e.leds.set(Mode::Listening);
+                        }
+                        if let Some(clip) = grok_ear.poll(&raw, Instant::now(), ear_loud) {
+                            e.leds.set(Mode::Listening);
                             let host = e.host.clone();
                             let key = e.store.with(|s| s.grok_key.clone());
                             let eng = e.clone();

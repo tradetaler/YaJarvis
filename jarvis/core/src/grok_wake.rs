@@ -10,7 +10,7 @@ use std::{
 };
 
 const RATE: usize = 16_000;
-const MIN_MS: u32 = 280;
+const MIN_MS: u32 = 160;
 const MAX_MS: u32 = 8000;
 const QUIET_MS: u32 = 340;
 
@@ -35,6 +35,11 @@ impl Default for Ear {
 }
 
 impl Ear {
+    /// Кольцо можно зажигать: это уже не щелчок, а начало слова.
+    pub fn listening(&self) -> bool {
+        self.hot && self.voiced_ms >= MIN_MS
+    }
+
     pub fn reset(&mut self) {
         self.voiced_ms = 0;
         self.quiet_ms = 0;
@@ -278,7 +283,9 @@ mod tests {
         }
         assert!(matches!(interpret("Грок", false), Heard::Wake));
         assert!(matches!(interpret("Grok", false), Heard::Wake));
-        assert!(matches!(interpret("крок который час", false), Heard::Ask(_)));
+        assert!(matches!(interpret("грек, который час", false), Heard::Ask(_)));
+        assert!(matches!(interpret("срок", false), Heard::Ignore));
+        assert!(matches!(interpret("друг как дела", false), Heard::Ignore));
         assert!(matches!(interpret("джарвис", false), Heard::Ignore));
         assert!(matches!(interpret("Джарвис, который час", false), Heard::Ignore));
         match interpret("эй грок какая погода", false) {
@@ -357,6 +364,25 @@ mod tests {
         }
         let clip = got.expect("фраза обрезана");
         assert!(clip.len() > 3 * RATE, "в распознавание ушло только {} сэмплов", clip.len());
+    }
+
+    #[test]
+    fn short_name_is_not_dropped() {
+        let mut ear = Ear::default();
+        let now = Instant::now();
+        let frame = vec![2500i16; 320];
+        for i in 0..10 {
+            assert!(ear.poll(&frame, now + Duration::from_millis(i * 20), true).is_none());
+        }
+        assert!(ear.listening());
+        let mut got = None;
+        for i in 0..30 {
+            if let Some(clip) = ear.poll(&[0; 320], now + Duration::from_millis(200 + i * 20), false) {
+                got = Some(clip);
+                break;
+            }
+        }
+        assert!(got.is_some(), "короткое «Грок» не ушло на сервер");
     }
 
     #[test]
