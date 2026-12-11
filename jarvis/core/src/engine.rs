@@ -1322,11 +1322,7 @@ impl Engine {
                     // а пользователь как раз говорит, когда кольцо горит.
                     if live.is_none() && e.store.wake_enabled() {
                         let ear_loud = heard;
-                        if grok_ear.listening() && !e.player.playing() && !e.saying.load(Ordering::Relaxed) {
-                            e.leds.set(Mode::Listening);
-                        }
                         if let Some(clip) = grok_ear.poll(&raw, Instant::now(), ear_loud) {
-                            e.leds.set(Mode::Listening);
                             let host = e.host.clone();
                             let key = e.store.with(|s| s.grok_key.clone());
                             let eng = e.clone();
@@ -1398,14 +1394,21 @@ impl Engine {
                                             eng.leds.set(Mode::Off);
                                         }
                                     }
-                                    GrokHeard::Hold => {}
-                                    GrokHeard::Off => {
+                                    GrokHeard::Hold | GrokHeard::Off => {
                                         if !eng.grok_follow_open() && !eng.talking() && !eng.saying.load(Ordering::Relaxed) {
                                             eng.leds.set(Mode::Off);
                                         }
                                     }
                                 }
                             });
+                        } else if !grok_ear.listening()
+                            && !e.grok_follow_open()
+                            && !e.talking()
+                            && !e.saying.load(Ordering::Relaxed)
+                            && !e.player.playing()
+                            && e.leds.phase() == Mode::Listening
+                        {
+                            e.leds.set(Mode::Off);
                         }
                     } else {
                         grok_ear.reset();
