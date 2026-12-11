@@ -71,7 +71,7 @@ impl Ear {
             self.raised = 0;
             self.floor = (self.floor * 0.9 + mean * 0.1).clamp(8.0, 2000.0);
         }
-        push_gained(&mut self.buf, pcm);
+        push_raw(&mut self.buf, pcm);
         while self.buf.len() > RATE * 9 {
             self.buf.pop_front();
         }
@@ -109,17 +109,8 @@ fn frame_mean(pcm: &[i16]) -> f32 {
     pcm.iter().map(|sample| f32::from(sample.unsigned_abs())).sum::<f32>() / pcm.len() as f32
 }
 
-/// Тихий канал поднимаем, громкий не трогаем: шум не должен стать криком.
-fn push_gained(buf: &mut VecDeque<i16>, pcm: &[i16]) {
-    let peak = pcm.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0) as f32;
-    let gain = if (40.0..1500.0).contains(&peak) {
-        (1800.0 / peak).clamp(1.0, 6.0)
-    } else {
-        1.0
-    };
-    for &sample in pcm {
-        buf.push_back((f32::from(sample) * gain).clamp(-32767.0, 32767.0) as i16);
-    }
+fn push_raw(buf: &mut VecDeque<i16>, pcm: &[i16]) {
+    buf.extend(pcm.iter().copied());
 }
 
 #[derive(Debug)]
@@ -131,6 +122,8 @@ pub enum Heard {
     Fail(String),
     /// Сервер ничего не разобрал. Короткий кусок ещё может быть словом «Грок».
     Empty,
+    /// Это обращение к Алисе, не к Гроку.
+    Alice,
 }
 
 /// `follow` — колонка уже услышала имя и ждёт сам вопрос.
@@ -144,6 +137,11 @@ pub fn interpret(text: &str, follow: bool) -> Heard {
         parts.remove(0);
     }
     let named_at = parts.iter().take(3).position(|w| crate::fastcmd::grok_name(w));
+    let for_alice = named_at.is_none()
+        && parts.iter().take(4).any(|w| w.starts_with("алис"));
+    if for_alice {
+        return Heard::Alice;
+    }
     if let Some(index) = named_at {
         parts.drain(..=index);
     } else if !follow {
@@ -303,9 +301,8 @@ pub fn speech_for_stt(pcm: &[i16]) -> Vec<i16> {
     if hot.len() < 3 {
         return Vec::new();
     }
-    hot.sort_unstable();
-    let speech_level = hot[hot.len() * 3 / 4].max(1);
-    let gain = (8_000.0 / speech_level as f32).clamp(1.0, 40.0);
+    let speech_level = hot.iter().copied().max().unwrap_or(1).max(1);
+    let gain = (6_000.0 / speech_level as f32).clamp(1.0, 16.0);
     let boosted: Vec<i16> = pcm
         .iter()
         .map(|sample| ((*sample as f32) * gain).clamp(-32767.0, 32767.0) as i16)
@@ -366,6 +363,8 @@ mod tests {
             Heard::Ask(q) => assert_eq!(q, "какая погода"),
             other => panic!("не вопрос: {other:?}"),
         }
+        assert!(matches!(interpret("алиса поставь музыку", false), Heard::Alice));
+        assert!(matches!(interpret("алиса поставь музыку", true), Heard::Alice));
         assert!(matches!(interpret("громче", false), Heard::Ignore));
         match interpret("который час", true) {
             Heard::Ask(q) => assert_eq!(q, "который час"),
@@ -417,7 +416,7 @@ mod tests {
         }
         let clip = got.expect("тихое «Грок» не ушло на сервер");
         let peak = clip.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
-        assert!(peak > 600, "тихое слово не усилено: {peak}");
+        assert!((100..400).contains(&peak), "тихое слово искажено усилением: {peak}");
     }
 
     #[test]
@@ -440,6 +439,13 @@ mod tests {
         let peak = speech.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
         assert!(peak > 1000, "тихое слово не усилено: {peak}");
         assert!(speech_for_stt(&vec![10i16; RATE]).is_empty());
+        let mut loud = vec![20i16; RATE * 2];
+        for sample in loud.iter_mut().skip(RATE).take(RATE / 5) {
+            *sample = 2500;
+        }
+        let kept = speech_for_stt(&loud);
+        let kept_peak = kept.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+        assert!((2000..16000).contains(&kept_peak), "громкое слово зашкалило: {kept_peak}");
     }
 
     #[test]

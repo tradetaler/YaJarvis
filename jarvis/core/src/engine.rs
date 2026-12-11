@@ -321,6 +321,7 @@ enum GrokHeard {
     Fail(String),
     Hold,
     Off,
+    Alice,
 }
 
 pub struct Engine {
@@ -350,6 +351,8 @@ pub struct Engine {
     saying: AtomicBool,
     /// До этого момента (unix ms) следующая фраза без слова «Грок» всё равно считается вопросом.
     grok_follow: AtomicU64,
+    /// До этого момента Грок молчит: человек позвал Алису.
+    alice_hold: AtomicU64,
     grok_ear_reset: AtomicBool,
     /// Неразобранный короткий кусок: следующее «как дела» склеивается с ним.
     grok_carry: tokio::sync::Mutex<crate::grok_wake::WakeCarry>,
@@ -941,7 +944,7 @@ impl Engine {
             store, host, proxy, gemini_pool, mic, player, leds, journal, tools, music, listener, data, timers, bio, raw_mic, rt,
             st: Mutex::default(), reset_wake: AtomicBool::new(false),
             recording_word: AtomicBool::new(false), training_active: AtomicBool::new(false), training_until: Mutex::new(None),
-            speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), grok_follow: AtomicU64::new(0), grok_ear_reset: AtomicBool::new(false), grok_carry: tokio::sync::Mutex::new(crate::grok_wake::WakeCarry::default()), previews: Default::default(),
+            speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), grok_follow: AtomicU64::new(0), alice_hold: AtomicU64::new(0), grok_ear_reset: AtomicBool::new(false), grok_carry: tokio::sync::Mutex::new(crate::grok_wake::WakeCarry::default()), previews: Default::default(),
             wake_replies: Default::default(), wake_reply_sequence: AtomicU64::new(0), cmds: Default::default(),
             phrase_spot: Default::default(), phrases: Default::default(),
             last_error_notice: Mutex::default(), error_speaking: AtomicBool::new(false),
@@ -1320,7 +1323,9 @@ impl Engine {
                     }
                     // Не глушим ухо, пока колонка сама говорит: VQE уже убрал эхо,
                     // а пользователь как раз говорит, когда кольцо горит.
-                    if live.is_none() && e.store.wake_enabled() {
+                    if e.alice_holding() {
+                        grok_ear.reset();
+                    } else if live.is_none() && e.store.wake_enabled() {
                         let ear_loud = heard;
                         if let Some(clip) = grok_ear.poll(&raw, Instant::now(), ear_loud) {
                             let host = e.host.clone();
@@ -1340,7 +1345,7 @@ impl Engine {
                                     slot.pcm.clear();
                                     joined = true;
                                 }
-                                let heard = crate::grok_wake::hear(&host, &key, &audio, follow || joined).await;
+                                let heard = crate::grok_wake::hear(&host, &key, &audio, follow).await;
                                 let action = match heard {
                                     crate::grok_wake::Heard::Wake => {
                                         slot.pcm.clear();
@@ -1365,6 +1370,10 @@ impl Engine {
                                     crate::grok_wake::Heard::Empty | crate::grok_wake::Heard::Ignore => {
                                         slot.pcm.clear();
                                         GrokHeard::Off
+                                    }
+                                    crate::grok_wake::Heard::Alice => {
+                                        slot.pcm.clear();
+                                        GrokHeard::Alice
                                     }
                                 };
                                 drop(slot);
@@ -1399,19 +1408,18 @@ impl Engine {
                                             eng.leds.set(Mode::Off);
                                         }
                                     }
+                                    GrokHeard::Alice => eng.hold_for_alice(),
                                 }
                             });
-                        } else if !grok_ear.listening()
-                            && !e.grok_follow_open()
-                            && !e.talking()
-                            && !e.saying.load(Ordering::Relaxed)
-                            && !e.player.playing()
-                            && e.leds.phase() == Mode::Listening
-                        {
-                            e.leds.set(Mode::Off);
                         }
-                    } else {
-                        grok_ear.reset();
+                    }
+                    if !e.grok_follow_open()
+                        && !e.talking()
+                        && !e.saying.load(Ordering::Relaxed)
+                        && !e.player.playing()
+                        && e.leds.phase() == Mode::Listening
+                    {
+                        e.leds.set(Mode::Off);
                     }
                     if !muted_input && !e.player.playing() && !e.music_playing() && !e.timers.is_ringing() {
                         e.noise.lock().unwrap().observe(&raw);
@@ -1640,6 +1648,29 @@ impl Engine {
         }
     }
 
+    fn unix_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Алиса услышала своё имя: Грок не перехватывает её разговор.
+    fn alice_holding(&self) -> bool {
+        let until = self.alice_hold.load(Ordering::Acquire);
+        until != 0 && Self::unix_ms() < until
+    }
+
+    fn hold_for_alice(&self) {
+        self.alice_hold.store(Self::unix_ms().saturating_add(15_000), Ordering::Release);
+        self.clear_grok_follow();
+        self.grok_ear_reset.store(true, Ordering::Release);
+        if !self.talking() && !self.saying.load(Ordering::Relaxed) && !self.player.playing() {
+            self.leds.set(Mode::Off);
+        }
+        log::info!("грок: уступаю Алисе");
+    }
+
     fn arm_grok_follow(&self) {
         self.arm_follow(true);
     }
@@ -1697,7 +1728,7 @@ impl Engine {
                     self.leds.set(Mode::Off);
                 }
             }
-            crate::grok_wake::Heard::Ignore | crate::grok_wake::Heard::Empty => {
+            crate::grok_wake::Heard::Ignore | crate::grok_wake::Heard::Empty | crate::grok_wake::Heard::Alice => {
                 log::info!("грок: фразу не разобрал");
                 self.journal.fail("Грок не разобрал фразу");
                 if !self.grok_follow_open() {
@@ -4064,9 +4095,12 @@ impl Engine {
         alice::follow_logs(vec![
             (alice::MAIND_LOG, Box::new(move |line| {
                 let Some(e) = w1.upgrade() else { return };
-                if line.contains("onPhraseSpotted") && line.contains("alice_capability") && e.talking() {
-                    e.end_chat("позвали Алису");
-                    let _ = e.rt.block_on(e.music.call(&e.host, "stop", serde_json::Value::Null));
+                if line.contains("onPhraseSpotted") && line.contains("alice_capability") {
+                    e.hold_for_alice();
+                    if e.talking() {
+                        e.end_chat("позвали Алису");
+                        let _ = e.rt.block_on(e.music.call(&e.host, "stop", serde_json::Value::Null));
+                    }
                 }
                 if line.contains("Toggle play/pause") {
                     e.rt.block_on(e.music.pause_button(&e.host));
