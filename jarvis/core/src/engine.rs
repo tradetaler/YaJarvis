@@ -1311,8 +1311,7 @@ impl Engine {
                     // Не глушим ухо, пока колонка сама говорит: VQE уже убрал эхо,
                     // а пользователь как раз говорит, когда кольцо горит.
                     if live.is_none() && e.store.wake_enabled() {
-                        let ear_loud = heard
-                            || peak(&raw) > f64::from((activity.background() * 2.2).max(140.0));
+                        let ear_loud = heard;
                         if grok_ear.listening() && !e.player.playing() && !e.saying.load(Ordering::Relaxed) {
                             e.leds.set(Mode::Listening);
                         }

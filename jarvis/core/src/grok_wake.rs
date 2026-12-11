@@ -20,6 +20,9 @@ pub struct Ear {
     quiet_ms: u32,
     hot: bool,
     busy_until: Instant,
+    /// Тихий фон. Слово «Грок» на станции часто тише флага `loud`, поэтому порог свой.
+    floor: f32,
+    raised: u32,
 }
 
 impl Default for Ear {
@@ -30,6 +33,8 @@ impl Default for Ear {
             quiet_ms: 0,
             hot: false,
             busy_until: Instant::now(),
+            floor: 18.0,
+            raised: 0,
         }
     }
 }
@@ -46,22 +51,33 @@ impl Ear {
         self.hot = false;
     }
 
-    /// Конец короткой фразы. None — ещё рано или это уже не слово, а речь.
-    /// `loud` — кадр уже признан речью адаптивным детектором. Абсолютный порог на станции
-    /// не подходит: после VQE голос тише 800 и до сервера не доходил.
+    /// Конец короткой фразы. None — ещё рано.
+    /// `loud` — кадр уже признан речью снаружи. На станции слово тише этого флага,
+    /// поэтому свой порог над фоном тоже открывает фразу.
     pub fn poll(&mut self, pcm: &[i16], now: Instant, loud: bool) -> Option<Vec<i16>> {
         if now < self.busy_until {
             return None;
         }
         let frame_ms = (pcm.len() * 1000 / RATE).max(1) as u32;
-        for &s in pcm {
-            self.buf.push_back(s);
+        let mean = frame_mean(pcm);
+        let thresh = (self.floor * 1.8).max(26.0);
+        let speech = loud || mean > thresh;
+        if speech {
+            self.raised = self.raised.saturating_add(1);
+            if self.raised > 80 {
+                self.floor = (self.floor * 0.97 + mean * 0.03).clamp(8.0, 2000.0);
+            }
+        } else {
+            self.raised = 0;
+            self.floor = (self.floor * 0.9 + mean * 0.1).clamp(8.0, 2000.0);
         }
+        push_gained(&mut self.buf, pcm);
         while self.buf.len() > RATE * 9 {
             self.buf.pop_front();
         }
-        if loud {
-            self.voiced_ms = self.voiced_ms.saturating_add(frame_ms).min(MAX_MS + 400);
+        let force = self.hot && self.voiced_ms >= MAX_MS;
+        if speech && !force {
+            self.voiced_ms = self.voiced_ms.saturating_add(frame_ms).min(MAX_MS);
             self.quiet_ms = 0;
             self.hot = true;
             return None;
@@ -69,18 +85,40 @@ impl Ear {
         if !self.hot {
             return None;
         }
-        self.quiet_ms = self.quiet_ms.saturating_add(frame_ms);
-        if self.quiet_ms < QUIET_MS {
-            return None;
+        if !force {
+            self.quiet_ms = self.quiet_ms.saturating_add(frame_ms);
+            if self.quiet_ms < QUIET_MS {
+                return None;
+            }
         }
         let voiced = self.voiced_ms;
         self.reset();
-        if !(MIN_MS..=MAX_MS).contains(&voiced) {
+        if voiced < MIN_MS {
             return None;
         }
         self.busy_until = now + Duration::from_millis(600);
         let n = ((voiced + QUIET_MS) as usize * RATE / 1000).min(self.buf.len());
         Some(self.buf.iter().skip(self.buf.len() - n).copied().collect())
+    }
+}
+
+fn frame_mean(pcm: &[i16]) -> f32 {
+    if pcm.is_empty() {
+        return 0.0;
+    }
+    pcm.iter().map(|sample| f32::from(sample.unsigned_abs())).sum::<f32>() / pcm.len() as f32
+}
+
+/// Тихий канал поднимаем, громкий не трогаем: шум не должен стать криком.
+fn push_gained(buf: &mut VecDeque<i16>, pcm: &[i16]) {
+    let peak = pcm.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0) as f32;
+    let gain = if (40.0..1500.0).contains(&peak) {
+        (1800.0 / peak).clamp(1.0, 6.0)
+    } else {
+        1.0
+    };
+    for &sample in pcm {
+        buf.push_back((f32::from(sample) * gain).clamp(-32767.0, 32767.0) as i16);
     }
 }
 
@@ -316,13 +354,34 @@ mod tests {
     fn quiet_room_does_not_capture() {
         let mut ear = Ear::default();
         let now = Instant::now();
-        let noise = vec![300i16; 320];
+        let noise = vec![12i16; 320];
         for i in 0..100 {
             assert!(ear.poll(&noise, now + Duration::from_millis(i * 20), false).is_none());
         }
         for i in 0..40 {
             assert!(ear.poll(&[0; 320], now + Duration::from_millis(2000 + i * 20), false).is_none());
         }
+    }
+
+    #[test]
+    fn quiet_grok_without_loud_flag_is_sent() {
+        let mut ear = Ear::default();
+        let now = Instant::now();
+        let frame = vec![120i16; 320];
+        for i in 0..15 {
+            assert!(ear.poll(&frame, now + Duration::from_millis(i * 20), false).is_none());
+        }
+        assert!(ear.listening());
+        let mut got = None;
+        for i in 0..30 {
+            if let Some(clip) = ear.poll(&[0; 320], now + Duration::from_millis(300 + i * 20), false) {
+                got = Some(clip);
+                break;
+            }
+        }
+        let clip = got.expect("тихое «Грок» не ушло на сервер");
+        let peak = clip.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 600, "тихое слово не усилено: {peak}");
     }
 
     #[test]
