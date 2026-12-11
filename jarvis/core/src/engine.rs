@@ -112,6 +112,11 @@ fn accept_idle_wake(saying: bool, playing: bool) -> bool {
     !saying && !playing
 }
 
+/// Штатная модель слышит только «Джарвис». Своя обученная модель — уже слово «Грок», её пускаем сразу.
+fn accept_local_wake(grok_engine: bool, custom_model: bool) -> bool {
+    !grok_engine || custom_model
+}
+
 fn samples_to_ms(samples: u64) -> u64 {
     samples * 1000 / RATE as u64
 }
@@ -1244,7 +1249,7 @@ impl Engine {
                         } else {
                             batch.reset();
                         }
-                        if live.is_none() && !busy && hit && !e.store.with(|s| s.active_profile().engine == "grok") {
+                        if live.is_none() && !busy && hit && accept_local_wake(e.store.with(|s| s.active_profile().engine == "grok"), e.listener.custom_model()) {
                             let p = det.wake_prob();
                             det.reset(); // хвост этого же слова не должен сработать ещё раз
                             e.trigger_with_wake("слово", p, wake_id);
@@ -1283,8 +1288,8 @@ impl Engine {
                         } else {
                             live.feed(&input);
                         }
-                        // Встроенная модель слышит «Джарвис». На Гроке она не будит и не перебивает.
-                        if hit && e.store.with(|s| s.active_profile().engine == "grok") {
+                        // Штатная модель слышит «Джарвис» и на Гроке не перебивает. Своя модель — перебивает.
+                        if hit && !accept_local_wake(e.store.with(|s| s.active_profile().engine == "grok"), e.listener.custom_model()) {
                             det.reset();
                         } else if hit {
                             let now = Instant::now();
@@ -1425,9 +1430,9 @@ impl Engine {
                         e.noise.lock().unwrap().observe(&raw);
                     }
                     if hit {
-                        // Встроенная модель слышит только «Джарвис». Для Грока слово проверяет распознавание.
+                        // Штатная модель — «Джарвис». Своя модель слова «Грок» будит сразу, как раньше.
                         let grok = e.store.with(|s| s.active_profile().engine == "grok");
-                        if grok {
+                        if !accept_local_wake(grok, e.listener.custom_model()) {
                             det.reset();
                         } else if accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing()) {
                             let p = det.wake_prob();
@@ -4760,6 +4765,13 @@ mod tests {
         engine.clear_say_leds(true);
         assert_eq!(leds.phase(), super::Mode::Listening);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn local_wake_uses_a_trained_grok_model_and_ignores_the_jarvis_one() {
+        assert!(!super::accept_local_wake(true, false));
+        assert!(super::accept_local_wake(true, true));
+        assert!(super::accept_local_wake(false, false));
     }
 
     #[test]

@@ -136,6 +136,7 @@ impl Listener {
         (me, w.det)
     }
     pub fn is_default_phrase(&self) -> bool { self.default_phrase.load(std::sync::atomic::Ordering::Acquire) }
+    pub fn custom_model(&self) -> bool { self.loaded_custom.load(std::sync::atomic::Ordering::Acquire) }
     pub fn phrase(&self) -> String { self.phrase.read().unwrap().clone() }
     pub fn request_reload(&self){self.reload.store(true,std::sync::atomic::Ordering::Release);}
     pub fn take_reload(&self,data:&Path,store:&Store,training:bool)->Option<Box<dyn Wake>>{
