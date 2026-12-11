@@ -12,7 +12,7 @@ use std::{
 const RATE: usize = 16_000;
 const MIN_MS: u32 = 160;
 const MAX_MS: u32 = 8000;
-const QUIET_MS: u32 = 340;
+const QUIET_MS: u32 = 600;
 
 pub struct Ear {
     buf: VecDeque<i16>,
@@ -60,7 +60,7 @@ impl Ear {
         }
         let frame_ms = (pcm.len() * 1000 / RATE).max(1) as u32;
         let mean = frame_mean(pcm);
-        let thresh = (self.floor * 1.8).max(26.0);
+        let thresh = (self.floor * 1.8).max(70.0);
         let speech = loud || mean > thresh;
         if speech {
             self.raised = self.raised.saturating_add(1);
@@ -129,6 +129,8 @@ pub enum Heard {
     Ask(String),
     /// Запрос до сервера не дошёл или сервер ответил ошибкой.
     Fail(String),
+    /// Сервер ничего не разобрал. Короткий кусок ещё может быть словом «Грок».
+    Empty,
 }
 
 /// `follow` — колонка уже услышала имя и ждёт сам вопрос.
@@ -229,10 +231,44 @@ pub async fn hear(host: &Host, key: &str, pcm: &[i16], follow: bool) -> Heard {
             "грок: сервер вернул пусто, пик {peak}, {:.1} с",
             speech.len() as f32 / RATE as f32
         );
-    } else {
-        log::info!("грок: распознано «{text}»");
+        return Heard::Empty;
     }
+    log::info!("грок: распознано «{text}»");
     interpret(&text, follow)
+}
+
+/// Неразобранный кусок, который ещё можно склеить со следующей фразой.
+pub struct WakeCarry {
+    pub pcm: Vec<i16>,
+    pub at: Instant,
+}
+
+impl Default for WakeCarry {
+    fn default() -> Self {
+        Self {
+            pcm: Vec::new(),
+            at: Instant::now(),
+        }
+    }
+}
+
+/// Короткий кусок перед паузой похож на одно слово «Грок», а не на шум или крик.
+pub fn looks_like_name(pcm: &[i16]) -> bool {
+    let secs = pcm.len() as f32 / RATE as f32;
+    let peak = pcm.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+    (0.25..1.4).contains(&secs) && (200..20_000).contains(&peak)
+}
+
+/// Склеить неразобранное имя со следующей фразой. Длиннее 8 секунд не держим.
+pub fn join_wake_audio(previous: &[i16], next: &[i16]) -> Vec<i16> {
+    let mut out = Vec::with_capacity(previous.len() + next.len());
+    out.extend_from_slice(previous);
+    out.extend_from_slice(next);
+    if out.len() > RATE * 8 {
+        out.split_off(out.len() - RATE * 8)
+    } else {
+        out
+    }
 }
 
 fn transcript(response: &serde_json::Value) -> String {
@@ -460,6 +496,19 @@ mod tests {
             }
         }
         assert!(got.is_some(), "тихая речь станции не ушла на сервер");
+    }
+
+    #[test]
+    fn quiet_name_is_kept_and_joined_with_the_question() {
+        let name = vec![400i16; RATE / 2];
+        let question = vec![800i16; RATE];
+        assert!(looks_like_name(&name));
+        assert!(!looks_like_name(&vec![32_000i16; RATE / 2]));
+        assert!(!looks_like_name(&vec![400i16; RATE * 2]));
+        let joined = join_wake_audio(&name, &question);
+        assert_eq!(joined.len(), name.len() + question.len());
+        assert_eq!(joined[0], 400);
+        assert_eq!(*joined.last().unwrap(), 800);
     }
 
     #[test]

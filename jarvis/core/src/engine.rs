@@ -315,6 +315,14 @@ impl EchoWindow {
     }
 }
 
+enum GrokHeard {
+    Wake,
+    Ask(String),
+    Fail(String),
+    Hold,
+    Off,
+}
+
 pub struct Engine {
     pub store: Store,
     pub host: Arc<Host>,
@@ -343,6 +351,8 @@ pub struct Engine {
     /// До этого момента (unix ms) следующая фраза без слова «Грок» всё равно считается вопросом.
     grok_follow: AtomicU64,
     grok_ear_reset: AtomicBool,
+    /// Неразобранный короткий кусок: следующее «как дела» склеивается с ним.
+    grok_carry: tokio::sync::Mutex<crate::grok_wake::WakeCarry>,
     previews: voice_preview::Previews,
     wake_replies: wake_reply::WakeReplyManager,
     wake_reply_sequence: AtomicU64,
@@ -931,7 +941,7 @@ impl Engine {
             store, host, proxy, gemini_pool, mic, player, leds, journal, tools, music, listener, data, timers, bio, raw_mic, rt,
             st: Mutex::default(), reset_wake: AtomicBool::new(false),
             recording_word: AtomicBool::new(false), training_active: AtomicBool::new(false), training_until: Mutex::new(None),
-            speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), grok_follow: AtomicU64::new(0), grok_ear_reset: AtomicBool::new(false), previews: Default::default(),
+            speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), grok_follow: AtomicU64::new(0), grok_ear_reset: AtomicBool::new(false), grok_carry: tokio::sync::Mutex::new(crate::grok_wake::WakeCarry::default()), previews: Default::default(),
             wake_replies: Default::default(), wake_reply_sequence: AtomicU64::new(0), cmds: Default::default(),
             phrase_spot: Default::default(), phrases: Default::default(),
             last_error_notice: Mutex::default(), error_speaking: AtomicBool::new(false),
@@ -1326,9 +1336,45 @@ impl Engine {
                                 clip.len() as f32 / RATE as f32
                             );
                             e.rt.spawn(async move {
-                                match crate::grok_wake::hear(&host, &key, &clip, follow).await {
-                                    crate::grok_wake::Heard::Wake => eng.arm_grok_follow(),
+                                let mut slot = eng.grok_carry.lock().await;
+                                let mut audio = clip;
+                                let mut joined = false;
+                                if !slot.pcm.is_empty() && slot.at.elapsed() < Duration::from_millis(2200) {
+                                    audio = crate::grok_wake::join_wake_audio(&slot.pcm, &audio);
+                                    slot.pcm.clear();
+                                    joined = true;
+                                }
+                                let heard = crate::grok_wake::hear(&host, &key, &audio, follow || joined).await;
+                                let action = match heard {
+                                    crate::grok_wake::Heard::Wake => {
+                                        slot.pcm.clear();
+                                        GrokHeard::Wake
+                                    }
                                     crate::grok_wake::Heard::Ask(q) => {
+                                        slot.pcm.clear();
+                                        GrokHeard::Ask(q)
+                                    }
+                                    crate::grok_wake::Heard::Empty
+                                        if !joined && crate::grok_wake::looks_like_name(&audio) =>
+                                    {
+                                        slot.pcm = audio;
+                                        slot.at = Instant::now();
+                                        log::info!("грок: короткое слово не разобрано, жду продолжение");
+                                        GrokHeard::Hold
+                                    }
+                                    crate::grok_wake::Heard::Fail(err) => {
+                                        slot.pcm.clear();
+                                        GrokHeard::Fail(err)
+                                    }
+                                    crate::grok_wake::Heard::Empty | crate::grok_wake::Heard::Ignore => {
+                                        slot.pcm.clear();
+                                        GrokHeard::Off
+                                    }
+                                };
+                                drop(slot);
+                                match action {
+                                    GrokHeard::Wake => eng.arm_grok_follow(),
+                                    GrokHeard::Ask(q) => {
                                         if eng.actively_talking() {
                                             return;
                                         }
@@ -1346,13 +1392,14 @@ impl Engine {
                                         log::info!("грок: вопрос «{q}»");
                                         let _ = eng.text_turn(q, true).await;
                                     }
-                                    crate::grok_wake::Heard::Fail(err) => {
+                                    GrokHeard::Fail(err) => {
                                         eng.journal.fail(&format!("Грок не распознал: {err}"));
                                         if !eng.grok_follow_open() && !eng.talking() && !eng.saying.load(Ordering::Relaxed) {
                                             eng.leds.set(Mode::Off);
                                         }
                                     }
-                                    crate::grok_wake::Heard::Ignore => {
+                                    GrokHeard::Hold => {}
+                                    GrokHeard::Off => {
                                         if !eng.grok_follow_open() && !eng.talking() && !eng.saying.load(Ordering::Relaxed) {
                                             eng.leds.set(Mode::Off);
                                         }
@@ -1647,7 +1694,7 @@ impl Engine {
                     self.leds.set(Mode::Off);
                 }
             }
-            crate::grok_wake::Heard::Ignore => {
+            crate::grok_wake::Heard::Ignore | crate::grok_wake::Heard::Empty => {
                 log::info!("грок: фразу не разобрал");
                 self.journal.fail("Грок не разобрал фразу");
                 if !self.grok_follow_open() {

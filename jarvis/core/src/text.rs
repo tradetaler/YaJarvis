@@ -221,7 +221,11 @@ impl Engine {
             let text = answer.clone();
             let _ = tokio::task::spawn_blocking(move || match cmd {
                 Some(cmd) => e.iot_earcon(&cmd, true),
-                None => e.say_text(&text),
+                None => {
+                    if let Err(err) = e.say_aloud(&text, Duration::from_secs(45)) {
+                        log::info!("озвучка: {err}");
+                    }
+                }
             })
             .await;
         }
