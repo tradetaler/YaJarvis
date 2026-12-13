@@ -1335,10 +1335,20 @@ version = "0.10.34"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "jarvis-dns",
  "reqwest",
  "serde_json",
  "tokio",
  "tokio-tungstenite 0.28.0",
+]
+
+[[package]]
+name = "jarvis-dns"
+version = "0.10.34"
+dependencies = [
+ "getrandom 0.3.4",
+ "reqwest",
+ "tokio",
 ]
 
 [[package]]
@@ -1356,6 +1366,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "hex",
+ "jarvis-dns",
  "png",
  "qrcode",
  "reqwest",
@@ -1398,6 +1409,7 @@ dependencies = [
  "getrandom 0.3.4",
  "jarvis-chatgpt",
  "jarvis-cloud",
+ "jarvis-dns",
  "jarvis-home-common",
  "jarvis-homeassistant",
  "jarvis-plugin-sdk",

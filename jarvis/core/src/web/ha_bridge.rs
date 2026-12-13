@@ -519,8 +519,7 @@ pub async fn action(State(app): State<App>, Json(v): Json<Value>) -> Response {
             };
             let e = app.engine.clone();
             match tokio::task::spawn_blocking(move || {
-                e.mic.set_muted(muted);
-                e.leds.set_muted(muted);
+                e.set_mic_muted(muted);
                 let _ = crate::speakervol::set_mute(muted);
             })
             .await

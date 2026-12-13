@@ -543,8 +543,7 @@ async fn run(f: Flags, store: settings::Store) {
                     return;
                 }
                 let muted = !app.engine.mic.is_muted();
-                app.engine.mic.set_muted(muted);
-                app.engine.leds.set_muted(muted);
+                app.engine.set_mic_muted(muted);
                 let _ = speakervol::set_mute(muted);
             }
             buttons::ButtonAction::PlayPause => {

@@ -659,7 +659,11 @@ pub fn classify(
         return mk(Stage::Stream, FailureKind::StreamDropped, None, "Повторите обращение; при частых обрывах проверьте стабильность сети или VPN.", true);
     }
 
-    // Всё остальное на этапе подключения (DNS, таймаут, TLS, 5xx, нет сети)
+    if lower.contains("dns") {
+        return mk(stage, FailureKind::NetworkError, None, "Проверьте DNS на роутере и настройки сети колонки.", true);
+    }
+
+    // Остальные ошибки подключения (таймаут, TLS, 5xx, нет сети)
     mk(stage, FailureKind::NetworkError, None, "Проверьте интернет, доступность сервиса и настройки VPN.", true)
 }
 

@@ -18,9 +18,10 @@ yandexhome = ["dep:jarvis-yandexhome"]
 smartlife = ["dep:jarvis-smartlife", "dep:jarvis-home-common"]
 xiaomi = ["dep:jarvis-xiaomi", "dep:jarvis-home-common"]
 vosk = ["dep:jarvis-vosk"]
-training = ["dep:jarvis-wake-train", "dep:flate2", "dep:zip", "dep:base64", "dep:getrandom", "dep:libc", "dep:reqwest", "dep:jiff"]
+training = ["dep:jarvis-dns", "dep:jarvis-wake-train", "dep:flate2", "dep:zip", "dep:base64", "dep:getrandom", "dep:libc", "dep:reqwest", "dep:jiff"]
 
 [dependencies]
+jarvis-dns = { path = "../modules/dns", optional = true }
 jarvis-plugin-sdk = { path = "../plugin-sdk", features = ["process"] }
 jarvis-chatgpt = { path = "../modules/chatgpt", optional = true }
 jarvis-cloud = { path = "../modules/cloud", optional = true }

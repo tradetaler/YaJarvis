@@ -110,6 +110,8 @@ impl Host {
             .map(|_| ())
     }
 }
+pub use jarvis_dns::RouterDns;
+
 pub fn http_client(network: &Value) -> Result<reqwest::Client, String> {
     if let Some(error) = network["error"].as_str() {
         return Err(error.into());
@@ -144,6 +146,8 @@ pub fn http_client(network: &Value) -> Result<reqwest::Client, String> {
         .any(|k| network.get(*k).is_some())
     {
         return Err("Неполный маршрут VPN".into());
+    } else {
+        builder = builder.dns_resolver(std::sync::Arc::new(RouterDns::new()));
     }
     builder.build().map_err(|_| "Не создать HTTP-клиент".into())
 }
