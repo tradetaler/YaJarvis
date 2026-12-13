@@ -103,7 +103,7 @@ pub(super) fn route_client(route: &Route, timeout: Duration) -> Result<reqwest::
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout);
     match route {
-        Route::Direct => {}
+        Route::Direct => builder = builder.dns_resolver(std::sync::Arc::new(jarvis_cloud::RouterDns::new())),
         Route::Tunnel(t) => {
             let proxy = reqwest::Proxy::all(format!("socks5h://{}", t.socks))
                 .map_err(|e| e.to_string())?

@@ -1125,10 +1125,20 @@ impl Engine {
                 let mut gate = BargeGate::default();
                 let mut detector_active = false;
                 for raw in rx {
+                    if e.mic.is_muted() {
+                        if detector_active {
+                            det.reset();
+                            batch.reset();
+                            gate.reset();
+                            detector_active = false;
+                        }
+                        continue;
+                    }
                     let training_enabled = e.host.wake_training();
                     if let Some(replacement)=e.listener.take_reload(&e.data,&e.store,training_enabled){det=replacement;}
                     let (live, busy, muted_input, input) = {
                         let mut st = e.st.lock().unwrap();
+                        if e.mic.is_muted() { continue; }
                         if st.ring.capacity() < 3 * RATE + RATE / 25 {
                             st.ring.reserve(3 * RATE + RATE / 25);
                         }
@@ -1461,6 +1471,26 @@ impl Engine {
         }
     }
 
+    pub fn set_mic_muted(&self, muted: bool) {
+        self.mic.set_muted(muted);
+        if muted {
+            let active = {
+                let mut st = self.st.lock().unwrap();
+                st.ring.clear();
+                st.hold.clear();
+                st.holding = false;
+                st.pending_wake = false;
+                st.busy || st.live.is_some()
+            };
+            self.raw_mic.clear();
+            self.reset_wake.store(true, Ordering::Release);
+            if active {
+                self.end_chat("микрофон выключен");
+            }
+        }
+        self.leds.set_muted(muted);
+    }
+
     /// Идёт ли разговор (или он открывается).
     pub fn talking(&self) -> bool {
         let st = self.st.lock().unwrap();
@@ -1509,7 +1539,7 @@ impl Engine {
         if self.dismiss_timer(source) { return; }
         let (clip, wake_at) = {
             let mut st = self.st.lock().unwrap();
-            if st.busy || st.last_wake.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+            if self.mic.is_muted() || st.busy || st.last_wake.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
                 return;
             }
             let now = Instant::now();
@@ -2134,7 +2164,7 @@ impl Engine {
             if self.st.lock().unwrap().aborted {
                 return Err(None);
             }
-            let ready_timeout = Duration::from_secs(if p.engine == "chatgpt" && self.store.with(|s| s.chatgpt_auto_switch) { 45 } else if p.engine == "gemini" { 22 } else { 12 });
+            let ready_timeout = Duration::from_secs(if p.engine == "chatgpt" && self.store.with(|s| s.chatgpt_auto_switch) { 45 } else if matches!(p.engine.as_str(), "gemini" | "grok") { 22 } else { 12 });
             if let Err(e) = x.ready(ready_timeout) {
                 if self.st.lock().unwrap().aborted {
                     return Err(None);
@@ -2146,6 +2176,9 @@ impl Engine {
                     crate::voice_error::classify(provider_id, crate::voice_error::Stage::Connect, &e, None, vpn_blocked)
                 });
                 return Err(Some(failure));
+            }
+            if self.mic.is_muted() || self.st.lock().unwrap().aborted {
+                return Err(None);
             }
             if let Err(e) = self.start_voice(&*x) {
                 x.dialog().finish_turn(&format!("динамик: {e}"));
@@ -2159,8 +2192,8 @@ impl Engine {
             }
             *out = x.take_audio();
             *ready_at = Instant::now();
-            if p.engine == "gemini" {
-                log::info!("Gemini: разговор готов за {:.2} с", opening_at.elapsed().as_secs_f64());
+            if matches!(p.engine.as_str(), "gemini" | "grok") {
+                log::info!("{}: разговор готов за {:.2} с", p.engine, opening_at.elapsed().as_secs_f64());
             }
             x.dialog().touch();
             self.leds.set(Mode::Listening);
@@ -4642,7 +4675,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jarvis-muted-{}", crate::settings::rand_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         let e = new_test_engine(&dir);
-        e.mic.set_muted(true);
+        {
+            let mut st = e.st.lock().unwrap();
+            st.ring.push_back(42);
+            st.hold.push(43);
+            st.pending_wake = true;
+        }
+        e.set_mic_muted(true);
+        {
+            let st = e.st.lock().unwrap();
+            assert!(st.ring.is_empty() && st.hold.is_empty() && !st.pending_wake);
+        }
         for source in ["слово", "кнопка в настройках"] {
             e.trigger(source, 1.0);
             assert!(e.mic.is_muted());

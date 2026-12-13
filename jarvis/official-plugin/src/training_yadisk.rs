@@ -188,6 +188,7 @@ fn valid_operation_url(url: &Url, disk_base: &str, allow_insecure: bool) -> bool
 
 fn build_clients(allow_insecure: bool) -> (reqwest::Client, reqwest::Client) {
     let api = reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(jarvis_dns::RouterDns::new()))
         .user_agent(user_agent())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
@@ -195,6 +196,7 @@ fn build_clients(allow_insecure: bool) -> (reqwest::Client, reqwest::Client) {
         .build()
         .expect("клиент API Яндекс Диска");
     let transfer = reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(jarvis_dns::RouterDns::new()))
         .user_agent(user_agent())
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 5 {

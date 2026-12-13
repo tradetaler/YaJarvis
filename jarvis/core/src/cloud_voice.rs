@@ -2,7 +2,7 @@ use crate::{
     gemini_pool::{GeminiPool, effective_keys, now_unix, selected_live_models},
     journal::Journal,
     plugins::{Host, Runtime},
-    session::{Dialog, Session, queue_mic, take_mic},
+    session::{Dialog, MicQueue, Session},
     settings::{Profile, Settings, Store},
     tools::Tools,
     voice_error::{Stage, VoiceFailure, classify},
@@ -73,7 +73,8 @@ pub struct Voice {
     id: String,
     dialog: Dialog,
     rt: tokio::runtime::Handle,
-    pending: Mutex<Vec<i16>>,
+    pending: Mutex<MicQueue>,
+    dropped_samples: AtomicUsize,
     output: Mutex<Option<SyncSender<Vec<i16>>>>,
     audio: Mutex<Option<Receiver<Vec<i16>>>>,
     ready: Mutex<Option<Receiver<Result<(), String>>>>,
@@ -131,6 +132,7 @@ impl Voice {
             dialog: Dialog::new(journal, &id, &profile.live_model),
             rt: rt.clone(),
             pending: Mutex::default(),
+            dropped_samples: AtomicUsize::default(),
             output: Mutex::new(Some(tx)),
             audio: Mutex::new(Some(rx)),
             ready: Mutex::new(Some(ready_rx)),
@@ -222,7 +224,7 @@ impl Voice {
             };
             ((context, defs), socket)
         } else {
-            let grok_model = if p.live_model.is_empty() { "grok-voice-latest" } else { p.live_model.as_str() };
+            let grok_model = grok_voice_model(&p.live_model);
             let open_session = if self.id == "grok" { json!({"model": grok_model}) } else { Value::Null };
             match tokio::try_join!(
                 async { Ok::<_, String>(prepare.await) },
@@ -236,24 +238,21 @@ impl Voice {
             }
         };
 
-        let model = if p.live_model.is_empty() {
-            match self.id.as_str() {
-                "grok" => "grok-voice-latest",
-                _ => "gpt-live-1",
-            }
-        } else {
-            &p.live_model
+        let model = match self.id.as_str() {
+            "grok" => grok_voice_model(&p.live_model),
+            _ if p.live_model.is_empty() => "gpt-live-1",
+            _ => p.live_model.as_str(),
         };
         let voice_owned = p.voice.to_ascii_lowercase();
         let voice = if self.id == "grok" {
-            if voice_owned.is_empty() { "eve" } else { voice_owned.as_str() }
+            if voice_owned.is_empty() { "rex" } else { voice_owned.as_str() }
         } else if p.voice.is_empty() {
             "cedar"
         } else {
             p.voice.as_str()
         };
         let start = match self.id.as_str() {
-            "grok" => json!({"type":"session.update","session":{"instructions":format!("{instructions}\n{context}"),"voice":voice,"turn_detection":{"type":"server_vad"},"audio":{"input":{"format":{"type":"audio/pcm","rate":24000}},"output":{"format":{"type":"audio/pcm","rate":24000}}},"tools":defs}}),
+            "grok" => grok_session(voice, &format!("{instructions}\n{context}"), &defs),
             _ => {
                 let mut backend = defs.clone();
                 if p.web_search {
@@ -498,25 +497,20 @@ impl Voice {
         tz: &jiff::tz::TimeZone,
         vpn_blocked: &impl Fn() -> bool,
     ) -> Result<(), String> {
-        let mut grok_config = if self.id == "grok" {
-            initial_send
-        } else {
-            if let Some(start) = initial_send {
-                if let Err(err) = send(&mut socket, start).await {
-                    self.set_failure(classify(&self.id, Stage::Connect, &err, None, vpn_blocked()));
-                    return Err(err);
-                }
+        // Отправляем настройки сразу после открытия сокета. Ждём именно подтверждение
+        // session.updated, чтобы не слать звук в формате ещё не настроенной сессии.
+        let mut grok_fallback = None;
+        if let Some(start) = initial_send {
+            if self.id == "grok" && !defs.is_empty() {
+                let mut slim = start.clone();
+                slim["session"]["tools"] = json!([]);
+                grok_fallback = Some(slim);
             }
-            None
-        };
-        let mut grok_fallback = grok_config.clone();
-        if let Some(cfg) = grok_fallback.as_mut()
-            && let Some(session) = cfg.get_mut("session").and_then(|v| v.as_object_mut())
-        {
-            session.insert("tools".into(), json!([]));
+            if let Err(err) = send(&socket, start).await {
+                self.set_failure(classify(&self.id, Stage::Connect, &err, None, vpn_blocked()));
+                return Err(err);
+            }
         }
-        let mut grok_retried = false;
-        let mut grok_wait_ack = self.id == "grok";
         let gemini = self.id == "gemini";
         // Send the real-time stream every 40 ms. Drain up to 160 ms per tick
         // while catching up with speech captured during setup.
@@ -539,7 +533,7 @@ impl Voice {
         let mut speaking = false;
         let mut diag = SessionDiag::new(
             &self.id,
-            if matches!(self.id.as_str(), "grok" | "elevenlabs") {
+            if self.id == "elevenlabs" {
                 24_000
             } else {
                 16_000
@@ -593,7 +587,7 @@ impl Voice {
                     }
                 },
                 _ = interval.tick(), if started && (!gemini || tools.is_some()) => {
-                    let mut pcm = take_mic(&mut self.pending.lock().unwrap(), max_samples_per_tick);
+                    let mut pcm = self.pending.lock().unwrap().take(max_samples_per_tick);
                     if pcm.is_empty() {
                         pcm.resize(SAMPLES_PER_TICK, 0);
                     }
@@ -603,20 +597,15 @@ impl Voice {
                         pcm = input.iter().skip(phase).step_by(2).copied().collect();
                         phase = (phase + input.len()) % 2;
                     }
-                    diag.note_sent(pcm.len(), has_signal);
-                    let data = B64.encode(pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
-                    let value = match self.id.as_str() {
-                        "gemini" => json!({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":data}}}),
-                        "grok" | "elevenlabs" => json!({"type":"input_audio_buffer.append","audio":data}),
-                        _ => json!({"type":"session.input_audio.append","audio":data}),
-                    };
+                    let value = mic_event(&self.id, &pcm);
                     if let Err(err) = send(&mut socket, value).await {
                         self.set_failure(classify(&self.id, Stage::Stream, &err, None, vpn_blocked()));
                         return Err(err);
                     }
+                    diag.note_sent(pcm.len(), has_signal);
                 },
                 message = socket.events.recv() => {
-                    let Some(message) = message else { return Ok(()); };
+                    let message = message.unwrap_or_else(|| Err("Обрыв голосового соединения".into()));
                     let mut message = match message {
                         Ok(m) => m,
                         Err(err) => {
@@ -655,38 +644,19 @@ impl Voice {
                     }
                     let kind = event["type"].as_str().unwrap_or("");
                     diag.note_event(kind);
-                    if event.get("setupComplete").is_some() || ["session.started", "session.updated", "session.created"].contains(&kind) {
-                        if self.id == "grok" && grok_config.is_some() {
-                            let cfg = grok_config.take().unwrap();
-                            if let Err(err) = send(&mut socket, cfg).await {
-                                self.set_failure(classify(&self.id, Stage::Connect, &err, None, vpn_blocked()));
-                                return Err(err);
-                            }
-                            continue;
-                        }
-                        if self.id == "grok" && grok_wait_ack {
-                            grok_wait_ack = false;
-                        }
+                    if session_ready(&self.id, &event) {
                         if let Some(rate) = negotiated_input_rate(&event) {
                             diag.input_rate = rate;
                         }
-                        if !started && !grok_wait_ack {
+                        if !started {
                             started = true;
-                            if self.id == "openai" {
-                                let max_buf = 4 * crate::audio::MIC_RATE as usize;
-                                let mut pending = self.pending.lock().unwrap();
-                                if pending.len() > max_buf {
-                                    let drop_n = pending.len() - max_buf;
-                                    pending.drain(..drop_n);
-                                }
-                            }
+                            grok_fallback = None;
                             let _ = ready.try_send(Ok(()));
                         }
                         continue;
                     }
                     if kind == "error" || event.get("error").is_some() {
-                        if self.id == "grok" && !grok_retried && (!started || grok_wait_ack) {
-                            grok_retried = true;
+                        if !started && grok_tool_error(&event) {
                             if let Some(slim) = grok_fallback.take() {
                                 log::info!("grok: сессия отклонила настройки, повторяю без инструментов");
                                 if let Err(err) = send(&mut socket, slim).await {
@@ -1030,7 +1000,7 @@ impl SessionDiag {
 
 impl Drop for SessionDiag {
     fn drop(&mut self) {
-        if self.id != "gemini" && self.sent_chunks > 0 && self.audio_chunks == 0 {
+        if self.sent_chunks > 0 && self.audio_chunks == 0 {
             log::info!(
                 "{}: сессия завершилась без аудиоответа (mic_rate={}, session_rate={}, кадров={}, ненулевых={}, сэмплов={}, событий={}, первое={} мс, speech_started={}, транскриптов={}, типы=[{}])",
                 self.id,
@@ -1047,6 +1017,52 @@ impl Drop for SessionDiag {
             );
         }
     }
+}
+
+fn mic_event(provider: &str, pcm: &[i16]) -> Value {
+    let data = B64.encode(pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    match provider {
+        "gemini" => json!({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":data}}}),
+        "grok" | "elevenlabs" => json!({"type":"input_audio_buffer.append","audio":data}),
+        _ => json!({"type":"session.input_audio.append","audio":data}),
+    }
+}
+
+fn grok_voice_model(model: &str) -> &str {
+    let model = model.trim();
+    if model.starts_with("grok-voice-") && model.len() <= 80
+        && model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        model
+    } else {
+        "grok-voice-latest"
+    }
+}
+
+fn grok_session(voice: &str, instructions: &str, tools: &[Value]) -> Value {
+    json!({"type":"session.update","session":{
+        "instructions": instructions, "voice": voice, "tools": tools,
+        "turn_detection":{"type":"server_vad"},
+        "audio":{
+            "input":{"format":{"type":"audio/pcm","rate":crate::audio::MIC_RATE}},
+            "output":{"format":{"type":"audio/pcm","rate":24000}}
+        }
+    }})
+}
+
+fn session_ready(provider: &str, event: &Value) -> bool {
+    let kind = event["type"].as_str().unwrap_or("");
+    match provider {
+        "grok" => kind == "session.updated",
+        "gemini" => event.get("setupComplete").is_some(),
+        _ => matches!(kind, "session.started" | "session.updated" | "session.created"),
+    }
+}
+
+fn grok_tool_error(event: &Value) -> bool {
+    ["param", "code", "message"].iter().any(|field| {
+        event["error"][*field].as_str().is_some_and(|s| s.to_ascii_lowercase().contains("tool"))
+    })
 }
 
 fn negotiated_input_rate(event: &Value) -> Option<u64> {
@@ -1080,6 +1096,34 @@ fn eleven_session(profile: &Profile, language: &str, instructions: &str, tools: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grok_and_gemini_receive_identical_pcm16_le() {
+        let samples = [1i16, -2, i16::MIN, i16::MAX];
+        let grok = mic_event("grok", &samples);
+        let gemini = mic_event("gemini", &samples);
+        assert_eq!(grok["type"], "input_audio_buffer.append");
+        let audio = &gemini["realtimeInput"]["audio"];
+        assert_eq!(audio["mimeType"], "audio/pcm;rate=16000");
+        assert_eq!(grok["audio"], audio["data"]);
+        assert_eq!(B64.decode(grok["audio"].as_str().unwrap()).unwrap(), [1, 0, 254, 255, 0, 128, 255, 127]);
+    }
+
+    #[test]
+    fn grok_uses_native_microphone_rate_and_waits_for_settings() {
+        let start = grok_session("ara", "Тест", &[]);
+        assert_eq!(start["session"]["audio"]["input"]["format"]["rate"], 16000);
+        assert_eq!(start["session"]["audio"]["output"]["format"]["rate"], 24000);
+        for kind in ["session.created", "conversation.created", "session.started"] {
+            assert!(!session_ready("grok", &json!({"type":kind})));
+        }
+        assert!(session_ready("grok", &json!({"type":"session.updated"})));
+        assert!(session_ready("gemini", &json!({"setupComplete":{}})));
+        assert_eq!(grok_voice_model("gemini-live"), "grok-voice-latest");
+        assert_eq!(grok_voice_model("grok-voice-3.0"), "grok-voice-3.0");
+        assert!(!grok_tool_error(&json!({"error":{"code":"quota_exceeded"}})));
+        assert!(grok_tool_error(&json!({"error":{"param":"session.tools[0]"}})));
+    }
+
     #[test]
     fn eleven_config_preserves_voice_instructions_and_tools() {
         let p = Profile {
@@ -1188,7 +1232,10 @@ impl Session for Voice {
         if self.id == "elevenlabs" { 0.35 } else { 1.0 }
     }
     fn feed(&self, pcm: &[i16]) {
-        queue_mic(&mut self.pending.lock().unwrap(), pcm);
+        let dropped = self.pending.lock().unwrap().push(pcm);
+        if dropped > 0 && self.dropped_samples.fetch_add(dropped, Ordering::Relaxed) == 0 {
+            log::warn!("{}: переполнена очередь микрофона", self.id);
+        }
     }
     fn take_audio(&self) -> Option<Receiver<Vec<i16>>> {
         self.audio.lock().unwrap().take()

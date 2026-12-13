@@ -1,11 +1,12 @@
 //! Optional cloud providers. Each provider is independently selected at compile time.
-mod dns;
 use serde_json::{Value,json};
 use std::{net::SocketAddr,sync::{Arc,Mutex},time::Duration};
 use base64::{Engine,engine::general_purpose::STANDARD};
 pub type Socket=tokio_tungstenite::WebSocketStream<reqwest::Upgraded>;
 pub use tokio_tungstenite::tungstenite::Message;
-pub use dns::RouterDns;
+pub use jarvis_dns::RouterDns;
+mod live;
+pub use live::LiveSocket;
 
 pub struct Provider {
     id:&'static str,
@@ -207,7 +208,7 @@ fn classify_net_error(prefix: &str, error: &reqwest::Error) -> String {
     } else if detail.contains("socks") || detail.contains("proxy") {
         format!("{prefix}: ошибка VPN-прокси")
     } else if detail.contains("dns") || detail.contains("lookup") || detail.contains("resolve") {
-        format!("{prefix}: ошибка DNS. Адрес спрашивается у роутера OpenWrt, не у внешнего DNS")
+        format!("{prefix}: ошибка DNS. Проверьте разрешение имён на роутере и DNS колонки")
     } else if detail.contains("tls")
         || detail.contains("handshake")
         || detail.contains("certificate")

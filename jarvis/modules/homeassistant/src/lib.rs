@@ -542,12 +542,14 @@ pub fn validate_url(raw: &str) -> Result<String, String> {
 impl HomeAssistant {
     pub fn new() -> Result<Self, String> {
         let http = reqwest::Client::builder()
+            .dns_resolver(std::sync::Arc::new(jarvis_home_common::RouterDns::new()))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| e.to_string())?;
         let http_insecure = reqwest::Client::builder()
+            .dns_resolver(std::sync::Arc::new(jarvis_home_common::RouterDns::new()))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(true)

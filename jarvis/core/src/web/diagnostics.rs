@@ -776,6 +776,7 @@ pub(crate) struct ReportData {
     pub model_id: String,
     pub uptime_s: u64,
     pub mic_online: bool,
+    pub mic_stats: String,
     pub mic_why: String,
     pub mic_seen: String,
     pub mic_diag: String,
@@ -843,6 +844,7 @@ pub(crate) fn render_report(data: &ReportData, extra_secrets: &[String]) -> Stri
     let _ = writeln!(out, "model: {} ({})", data.model_name, data.model_id);
     let _ = writeln!(out, "uptime_s: {}", data.uptime_s);
     let _ = writeln!(out, "mic_online: {}", data.mic_online);
+    let _ = writeln!(out, "mic_stats: {}", data.mic_stats);
     if !data.mic_why.is_empty() {
         let _ = writeln!(out, "mic_why: {}", redact_secrets(&data.mic_why, extra_secrets));
     }
@@ -1056,6 +1058,7 @@ pub async fn report(State(app): State<App>) -> Response {
         model_id: model.id.to_string(),
         uptime_s: app.started.elapsed().as_secs(),
         mic_online: app.engine.mic.online(),
+        mic_stats: app.engine.mic.stats(),
         mic_why: app.engine.mic.why(),
         mic_seen,
         mic_diag,
@@ -1299,6 +1302,7 @@ mod tests {
             model_id: "yandexmini_2".into(),
             uptime_s: 42,
             mic_online: true,
+            mic_stats: String::new(),
             mic_why: String::new(),
             mic_seen: "6 0 160".into(),
             mic_diag: "init vqe_sym=1 force_alsa=0 alsa=111".into(),

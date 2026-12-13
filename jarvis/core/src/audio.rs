@@ -30,6 +30,9 @@ pub struct Mic {
     subs: Mutex<HashMap<u64, SyncSender<Frame>>>,
     next: AtomicU64,
     seen: AtomicU64,
+    frames: AtomicU64,
+    nonzero: AtomicU64,
+    missed_deliveries: AtomicU64,
     muted: AtomicBool,
     /// Общее усиление (дБ) для всех подписчиков: слово, ИИ, записи для обучения.
     pub gain_db: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -42,6 +45,9 @@ impl Mic {
             subs: Mutex::default(),
             next: AtomicU64::new(0),
             seen: AtomicU64::new(0),
+            frames: AtomicU64::new(0),
+            nonzero: AtomicU64::new(0),
+            missed_deliveries: AtomicU64::new(0),
             muted: AtomicBool::new(false),
             gain_db,
         })
@@ -116,12 +122,10 @@ impl Mic {
         if note.lines().any(|line| line == "socket create_failed") {
             return Some("перехват загружен, но не смог создать сокет отправки звука");
         }
-        if note.lines().any(|line| line == "socket send errno=0") {
-            return None;
-        }
         note.lines()
             .filter_map(|line| line.strip_prefix("socket send errno=")?.parse::<i32>().ok())
             .last()
+            .filter(|&code| code != 0)
             .map(|code| match code {
                 libc::EACCES | libc::EPERM => "у перехватчика нет доступа к сокету микрофона",
                 libc::ENOENT | libc::ECONNREFUSED => "перехватчик не смог доставить звук до сокета микрофона",
@@ -129,17 +133,36 @@ impl Mic {
             })
     }
 
+    /// Только счётчики с запуска. Пропуски считаются отдельно для каждого подписчика.
+    pub fn stats(&self) -> String {
+        format!("muted={} frames={} nonzero={} subscriber_drops={}",
+            self.is_muted(), self.frames.load(Ordering::Relaxed),
+            self.nonzero.load(Ordering::Relaxed), self.missed_deliveries.load(Ordering::Relaxed))
+    }
+
     /// Раздать кадр (из сокета или для тестов).
     pub fn publish(&self, mut pcm: Vec<i16>) {
+        if pcm.is_empty() { return; }
         if self.muted.load(Ordering::Acquire) {
             pcm.fill(0);
         } else {
             gain_pcm(&mut pcm, (self.gain_db)());
         }
+        self.frames.fetch_add(1, Ordering::Relaxed);
+        if pcm.iter().any(|&s| s != 0) {
+            self.nonzero.fetch_add(1, Ordering::Relaxed);
+        }
         let f: Frame = pcm.into();
         self.seen.store(now_ms(), Ordering::Relaxed);
         let mut subs = self.subs.lock().unwrap();
-        subs.retain(|_, tx| !matches!(tx.try_send(f.clone()), Err(TrySendError::Disconnected(_))));
+        subs.retain(|_, tx| match tx.try_send(f.clone()) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                self.missed_deliveries.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        });
     }
 
     /// Слушать сокет (в своём потоке): упал — повтор через 3 с.
@@ -160,23 +183,7 @@ impl Mic {
 
     #[cfg(unix)]
     fn serve(&self) -> std::io::Result<()> {
-        use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
-        if let Some(d) = self.path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::remove_file(&self.path);
-        let sock = UnixDatagram::bind(&self.path)?;
-        // maind пишет от root, но на других прошивках может быть другой пользователь
-        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o666));
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = sock.recv(&mut buf)?;
-            if n < 2 {
-                continue;
-            }
-            let pcm = buf[..n / 2 * 2].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-            self.publish(pcm);
-        }
+        receive_pcm(&self.path, |pcm| self.publish(pcm))
     }
 
     #[cfg(not(unix))]
@@ -745,12 +752,84 @@ mod tests {
         assert_eq!(&*rx.try_recv().unwrap(), &[200, -100]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn lost_socket_exits_receive_loop_and_invalid_frames_are_ignored() {
+        use std::os::unix::net::UnixDatagram;
+        let path = std::env::temp_dir().join(format!("yj-{}.sock", crate::settings::rand_hex(6)));
+        let dest = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || super::receive_pcm(&dest, |pcm| tx.send(pcm).unwrap()));
+        let client = UnixDatagram::unbound().unwrap();
+        for _ in 0..200 {
+            if path.exists() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        client.send_to(&[1, 2, 3], &path).unwrap();
+        client.send_to(&[1, 0, 255, 255], &path).unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), vec![1, -1]);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(task.join().unwrap().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn slow_subscriber_does_not_block_mic_or_record_muted_signal() {
+        let mic = super::Mic::new("unused.sock".into(), Box::new(|| 0));
+        let (_, _slow) = mic.subscribe(1);
+        let (_, fast) = mic.subscribe(2);
+        mic.publish(vec![42]);
+        mic.set_muted(true);
+        mic.publish(vec![123]);
+        assert_eq!(&*fast.try_recv().unwrap(), &[42]);
+        assert_eq!(&*fast.try_recv().unwrap(), &[0]);
+        assert_eq!(mic.stats(), "muted=true frames=2 nonzero=1 subscriber_drops=1");
+    }
+
     #[test]
     fn mic_online_tracks_published_frames() {
         let mic = super::Mic::new(std::path::PathBuf::from("unused.sock"), Box::new(|| 0));
+        mic.publish(Vec::new());
         assert!(!mic.online());
         mic.publish(vec![0; 160]);
         assert!(mic.online());
+    }
+}
+
+/// Оба микрофонных канала используют PCM16 LE. После удаления файла сокета
+/// recv без таймаута навсегда остаётся на старом сокете, даже если VQE снова работает.
+#[cfg(unix)]
+fn receive_pcm(path: &Path, mut publish: impl FnMut(Vec<i16>)) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use std::os::unix::{fs::{FileTypeExt, PermissionsExt}, net::UnixDatagram};
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if let Ok(meta) = path.symlink_metadata() {
+        if !meta.file_type().is_socket() {
+            return Err(std::io::Error::new(ErrorKind::AlreadyExists, "путь микрофона занят"));
+        }
+        std::fs::remove_file(path)?;
+    }
+    let sock = UnixDatagram::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    sock.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut buf = [0u8; 4097];
+    loop {
+        match sock.recv(&mut buf) {
+            Ok(n) if n > 0 && n % 2 == 0 => {
+                let pcm = buf[..n].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+                publish(pcm);
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                // В тишине либо при аппаратном mute сокет исправен, перепривязка не нужна.
+                if !path.try_exists()? {
+                    return Err(std::io::Error::new(ErrorKind::NotFound, "исчез сокет микрофона"));
+                }
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -782,6 +861,10 @@ impl RawMicBuf {
         }
     }
 
+    pub fn clear(&self) {
+        self.samples.lock().unwrap().clear();
+    }
+
     pub fn recent(&self, n: usize) -> Vec<i16> {
         let g = self.samples.lock().unwrap();
         let skip = g.len().saturating_sub(n);
@@ -797,30 +880,9 @@ pub fn spawn_raw_mic(path: PathBuf, mic: Arc<Mic>) -> Arc<RawMicBuf> {
         thread::Builder::new()
             .name("raw-mic".into())
             .spawn(move || {
-                use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
                 loop {
-                    if let Some(d) = path.parent() {
-                        let _ = std::fs::create_dir_all(d);
-                    }
-                    let _ = std::fs::remove_file(&path);
-                    let Ok(sock) = UnixDatagram::bind(&path) else {
-                        thread::sleep(Duration::from_secs(3));
-                        continue;
-                    };
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match sock.recv(&mut buf) {
-                            Ok(n) if n >= 2 => {
-                                let pcm: Vec<i16> = buf[..n / 2 * 2]
-                                    .chunks_exact(2)
-                                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
-                                    .collect();
-                                r.push_frame(&pcm, mic.is_muted());
-                            }
-                            Ok(_) => {}
-                            Err(_) => break,
-                        }
+                    if let Err(err) = receive_pcm(&path, |pcm| r.push_frame(&pcm, mic.is_muted())) {
+                        log::warn!("сырой микрофон: {err} — повтор через 3 с");
                     }
                     thread::sleep(Duration::from_secs(3));
                 }

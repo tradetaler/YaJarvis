@@ -294,6 +294,8 @@ fn build_client(tunnel: Option<&crate::vpn::Tunnel>) -> Result<reqwest::Client, 
             .map_err(|e| e.to_string())?
             .basic_auth(&t.user, &t.pass);
         builder = builder.proxy(proxy);
+    } else {
+        builder = builder.dns_resolver(std::sync::Arc::new(jarvis_cloud::RouterDns::new()));
     }
     builder.build().map_err(|e| format!("HTTP-клиент: {e}"))
 }

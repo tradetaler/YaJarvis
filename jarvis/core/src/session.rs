@@ -53,6 +53,7 @@ struct DState {
     turn_user: String,
     turn_bot: String,
     turn_bot_t0: Option<Instant>,
+    reply_audio: bool,
     turn_complete: bool,
     user_end: Option<Instant>,
     muted: bool,
@@ -169,6 +170,7 @@ impl Dialog {
         st.turn_user.clear();
         st.turn_bot.clear();
         st.turn_bot_t0 = None;
+        st.reply_audio = false;
         st.turn_complete = false;
         st.user_finalized = false;
         st.finalized_len = 0;
@@ -271,6 +273,7 @@ impl Dialog {
     /// Модель произнесла слышимый звук: разговор жив; первый звук после реплики — задержка ответа.
     pub fn heard_voice(&self) {
         let mut st = self.st.lock().unwrap();
+        st.reply_audio = true;
         st.last_activity = Some(Instant::now());
         if st.turn != 0
             && !st.turn_user.is_empty()
@@ -362,6 +365,11 @@ impl Dialog {
 
     fn idle_at(&self, mut idle_s: f64, now: Instant) -> bool {
         let st = self.st.lock().unwrap();
+        // Человек договорил, а модель ещё не начала отвечать: короткая «тишина» из
+        // настроек (2 с) не должна закрывать разговор, пока Grok или Gemini думает.
+        if st.turn != 0 && !st.turn_complete && !st.turn_user.trim().is_empty() && st.turn_bot.trim().is_empty() {
+            idle_s = idle_s.max(8.0);
+        }
         let bot = st.turn_bot.trim();
         if !bot.is_empty() && !bot.contains('?') {
             let last = last_sentence(bot).to_lowercase();
@@ -369,8 +377,16 @@ impl Dialog {
                 idle_s = idle_s.max(25.0);
             }
         }
+        // After a reply, unconfirmed mic energy only buys a short transcription grace period.
+        // A decoded follow-up starts its own turn, so music cannot keep the old turn alive forever.
+        let last_input = match (st.last_activity, st.last_input) {
+            (Some(reply), Some(input)) if st.reply_audio || st.turn_bot_t0.is_some() => {
+                Some(input.min(reply + Duration::from_millis(1500)))
+            }
+            (_, input) => input,
+        };
         st.delegations == 0
-            && st.last_activity.max(st.last_input).is_none_or(|t| now.saturating_duration_since(t).as_secs_f64() > idle_s)
+            && st.last_activity.max(last_input).is_none_or(|t| now.saturating_duration_since(t).as_secs_f64() > idle_s)
     }
 
     /// Local microphone activity can arrive well before the provider's transcription.
@@ -393,16 +409,34 @@ impl Dialog {
     }
 }
 
-/// Очередь звука, пока соединение открывается: не больше 20 с, без потерь начала фразы.
-pub fn queue_mic(pending: &mut Vec<i16>, pcm: &[i16]) {
-    const CAP: usize = 20 * 16000;
-    let n = pcm.len().min(CAP.saturating_sub(pending.len()));
-    pending.extend_from_slice(&pcm[..n]);
+/// Три секунды до слова и до двадцати секунд подключения. Сохраняем начало фразы.
+#[derive(Default)]
+pub struct MicQueue {
+    samples: std::collections::VecDeque<i16>,
 }
 
-pub fn take_mic(pending: &mut Vec<i16>, limit: usize) -> Vec<i16> {
-    let n = pending.len().min(limit);
-    pending.drain(..n).collect()
+impl MicQueue {
+    const CAP: usize = 23 * crate::audio::MIC_RATE as usize;
+
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    pub fn push(&mut self, pcm: &[i16]) -> usize {
+        let n = pcm.len().min(Self::CAP.saturating_sub(self.len()));
+        self.samples.extend(&pcm[..n]);
+        pcm.len() - n
+    }
+
+    pub fn take(&mut self, limit: usize) -> Vec<i16> {
+        // Сокращаем только цифровой ноль при отставании. Даже тихая речь важна.
+        const KEEP: usize = 300 * crate::audio::MIC_RATE as usize / 1000;
+        if self.len() > KEEP + limit {
+            let zeros = self.samples.iter().take_while(|&&v| v == 0).count();
+            self.samples.drain(..zeros.saturating_sub(KEEP));
+        }
+        self.samples.drain(..limit.min(self.len())).collect()
+    }
 }
 
 /// Адаптивный порог тишины с учётом программного усиления микрофона (`mic_boost_db`).
@@ -435,12 +469,58 @@ pub fn take_mic_caught_up_with(pending: &mut Vec<i16>, limit: usize, quiet_amp: 
     if skipped > 0 {
         pending.drain(..skipped);
     }
-    take_mic(pending, limit)
+    pending.drain(..pending.len().min(limit)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_idle_waits_for_the_first_model_reply() {
+        let dialog = Dialog::new(Arc::new(Journal::default()), "Grok", "");
+        dialog.on_user("Какая погода?");
+        let spoke = dialog.st.lock().unwrap().last_activity.unwrap();
+        assert!(!dialog.idle_at(2.0, spoke + Duration::from_secs(3)));
+        assert!(dialog.idle_at(2.0, spoke + Duration::from_secs(9)));
+        dialog.on_bot("Сейчас плюс пять.");
+        dialog.provider_turn_complete();
+        let answered = dialog.st.lock().unwrap().last_activity.unwrap();
+        assert!(dialog.idle_at(2.0, answered + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn background_audio_cannot_keep_a_finished_reply_open() {
+        let dialog = Dialog::new(Arc::new(Journal::default()), "Gemini", "");
+        dialog.on_user("Время");
+        dialog.on_bot("Шесть утра.");
+        dialog.provider_turn_complete();
+        let answered = dialog.st.lock().unwrap().last_activity.unwrap();
+        dialog.heard_input(answered + Duration::from_secs(3));
+        assert!(!dialog.idle_at(4.0, answered + Duration::from_secs(5)));
+        dialog.heard_input(answered + Duration::from_secs(6));
+        assert!(dialog.idle_at(4.0, answered + Duration::from_secs(6)));
+        dialog.on_user("Который день недели?");
+        assert_eq!(dialog.user_turns(), 2);
+        assert!(!dialog.idle(4.0));
+    }
+
+    #[test]
+    fn queued_mic_preserves_soft_speech_and_order_after_slow_setup() {
+        let mut q = MicQueue::default();
+        assert_eq!(q.push(&vec![0; 48000]), 0);
+        let voice = vec![1; 80000];
+        assert_eq!(q.push(&voice), 0);
+        let mut out = q.take(640);
+        while q.len() > 0 {
+            out.extend(q.take(640));
+        }
+        assert_eq!(&out[..4800], &[0; 4800]);
+        assert_eq!(&out[4800..], voice.as_slice());
+        assert_eq!(q.push(&vec![42; MicQueue::CAP + 160]), 160);
+        assert_eq!(q.len(), MicQueue::CAP);
+        assert_eq!(q.take(160), vec![42; 160]);
+    }
 
     #[test]fn mic_catchup_keeps_soft_speech_and_the_end_of_a_pause(){
         let mut pcm=vec![0;16000*3];pcm.extend(vec![300;640]);let frame=take_mic_caught_up(&mut pcm,4800);

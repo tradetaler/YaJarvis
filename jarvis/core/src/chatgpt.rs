@@ -4,7 +4,7 @@
 use crate::{
     journal::Journal,
     plugins::{BoxFut, Host, Runtime},
-    session::{Dialog, Session, queue_mic, take_mic},
+    session::{Dialog, MicQueue, Session},
     settings::{BACKEND_MODELS, Profile},
     tools::Tools,
 };
@@ -84,7 +84,7 @@ pub struct ChatGptSession {
     memory: Option<Arc<crate::memory::Memory>>,
     rt: tokio::runtime::Handle,
     brain: Option<Brain>,
-    pending: Mutex<Vec<i16>>,
+    pending: Mutex<MicQueue>,
     overflow_samples: AtomicUsize,
     out_tx: Mutex<Option<SyncSender<Vec<i16>>>>,
     out_rx: Mutex<Option<Receiver<Vec<i16>>>>,
@@ -198,7 +198,7 @@ impl ChatGptSession {
                 if self.cancelled.load(Ordering::SeqCst) {
                     break;
                 }
-                let pcm = take_mic(&mut self.pending.lock().unwrap(), FEED_MAX);
+                let pcm = self.pending.lock().unwrap().take(FEED_MAX);
                 if pcm.is_empty() {
                     break;
                 }
@@ -218,7 +218,7 @@ impl ChatGptSession {
             }
             // До 200 мс за такт, чтобы накопленный звук быстро дошёл до плагина.
             // Длинные тихие паузы сокращаем до отправки. Темп RTP задаёт плагин.
-            let pcm = take_mic(&mut self.pending.lock().unwrap(), FEED_MAX);
+            let pcm = self.pending.lock().unwrap().take(FEED_MAX);
             if pcm.is_empty() {
                 continue;
             }
@@ -289,10 +289,7 @@ impl Session for ChatGptSession {
         {
             *self.last_input.lock().unwrap() = Some(Instant::now());
         }
-        let mut pending = self.pending.lock().unwrap();
-        let previous = pending.len();
-        queue_mic(&mut pending, pcm);
-        let dropped = pcm.len() - (pending.len() - previous);
+        let dropped = self.pending.lock().unwrap().push(pcm);
         if dropped > 0 { self.overflow_samples.fetch_add(dropped, Ordering::Relaxed); }
     }
     fn take_audio(&self) -> Option<Receiver<Vec<i16>>> {

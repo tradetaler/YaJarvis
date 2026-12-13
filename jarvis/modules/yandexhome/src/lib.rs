@@ -112,6 +112,8 @@ impl YandexHome {
             || network.get("pass").is_some()
         {
             return Err("Неполный SOCKS-маршрут".into());
+        } else {
+            builder = builder.dns_resolver(std::sync::Arc::new(jarvis_home_common::RouterDns::new()));
         }
         let client = builder
             .build()
