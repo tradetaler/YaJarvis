@@ -142,32 +142,6 @@ impl Provider {
             },
             #[cfg(feature="elevenlabs")]
             ("elevenlabs","voices")=>client.get(self.base.join("v2/voices").unwrap()).query(&[("page_size","100")]),
-            #[cfg(feature="grok")]
-            ("grok","tts")=>{
-                binary=true;
-                let mut body=params["body"].clone();
-                if !body["output_format"].is_object(){
-                    body["output_format"]=json!({"codec":"pcm","sample_rate":24000});
-                }
-                client.post(self.base.join("v1/tts").unwrap()).json(&body)
-            },
-            #[cfg(feature="grok")]
-            ("grok","stt")=>{
-                let data=STANDARD.decode(params["audio"].as_str().unwrap_or("")).map_err(|_|"Неверный звук STT")?;
-                if data.len()>8*1024*1024 || data.is_empty(){return Err("Звук STT: от 1 байта до 8 МБ".into());}
-                let model=if segment(model){model}else{"grok-voice-transcribe-2.0"};
-                let (file_name, mime) = match params["format"].as_str().unwrap_or("wav").to_ascii_lowercase().as_str() {
-                    "ogg" => ("speech.ogg", "audio/ogg"),
-                    "mp3" => ("speech.mp3", "audio/mpeg"),
-                    _ => ("speech.wav", "audio/wav"),
-                };
-                // Поля строго до файла: xAI игнорирует file, если он не последний.
-                let mut form=reqwest::multipart::Form::new().text("model",model.to_string());
-                if let Some(language)=params["language"].as_str().filter(|s|!s.is_empty()) {form=form.text("language",language.to_string());}
-                form=form.text("keyterm","Грок");
-                let form=form.part("file",reqwest::multipart::Part::bytes(data).file_name(file_name).mime_str(mime).unwrap());
-                client.post(self.base.join("v1/stt").unwrap()).multipart(form)
-            },
             #[cfg(any(feature="openai",feature="elevenlabs"))]
             ("openai"|"elevenlabs","stt")=>{
                 let data=STANDARD.decode(params["audio"].as_str().unwrap_or("")).map_err(|_|"Неверный звук STT")?;

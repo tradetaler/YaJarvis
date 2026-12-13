@@ -29,7 +29,6 @@ mod led_pattern;
 mod llm;
 mod gemini;
 mod gemini_pool;
-mod grok_wake;
 mod voice_error;
 mod cloud_voice;
 mod classic_voice;
@@ -401,7 +400,7 @@ async fn run(f: Flags, store: settings::Store) {
     };
     let timers = timers::Timers::open(f.data.join("timers.json"));
     let bio = Arc::new(bio::BioStore::open(&f.data));
-    let raw_mic = audio::spawn_raw_mic(f.mic.with_file_name("raw_mic.sock"));
+    let raw_mic = audio::spawn_raw_mic(f.mic.with_file_name("raw_mic.sock"), mic.clone());
     tokio::spawn(chatgpt::warm_loop(host.clone(), store.clone()));
     let journal = Arc::new(journal::Journal::default());
     let memory = {
@@ -467,6 +466,10 @@ async fn run(f: Flags, store: settings::Store) {
     );
     #[cfg(unix)]
     speakervol::restore_saved_volume(&f.data);
+    #[cfg(unix)]
+    if store.with(|s| s.standalone_no_alice) {
+        led::clear_boot_ring();
+    }
     #[cfg(unix)]
     bluetooth::keep_name(store.clone());
     #[cfg(unix)]
@@ -536,18 +539,13 @@ async fn run(f: Flags, store: settings::Store) {
         buttons::watch_actions(move |act| match act {
             buttons::ButtonAction::PasswordReset => web::buttons_reset(&app),
             buttons::ButtonAction::MuteToggle => {
-                // На Станции 2 эта кнопка сама снимает питание с микрофонов.
-                // Если ещё и в программе выключить звук, одно нажатие включает
-                // микрофоны для Алисы и одновременно зануляет их для Грока.
                 if app.engine.dismiss_timer("кнопка") {
                     return;
                 }
-                if app.engine.mic.is_muted() || crate::speakervol::is_muted() {
-                    log::info!("кнопка микрофона: возвращаю звук программе");
-                    app.engine.mic.set_muted(false);
-                    app.engine.leds.set_muted(false);
-                    let _ = speakervol::set_mute(false);
-                }
+                let muted = !app.engine.mic.is_muted();
+                app.engine.mic.set_muted(muted);
+                app.engine.leds.set_muted(muted);
+                let _ = speakervol::set_mute(muted);
             }
             buttons::ButtonAction::PlayPause => {
                 if app.engine.dismiss_timer("кнопка") {

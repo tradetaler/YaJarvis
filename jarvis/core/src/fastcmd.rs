@@ -4,7 +4,7 @@
 use regex_lite::Regex;
 use std::sync::LazyLock;
 
-const LEAD: &str = r"^(?:(?:эй|слушай|так|ну)\s+)?(?:(?:джарвис|грок|grok)\s+)?";
+const LEAD: &str = r"^(?:(?:эй|слушай|так|ну)\s+)?(?:джарвис\s+)?";
 const L: &str = "[а-яa-z]";
 
 macro_rules! re {
@@ -20,8 +20,8 @@ re!(COLOR, format!(
 re!(LEAD_RE, LEAD);
 // Короткая команда завершения разговора. Просьба остановить музыку распознаётся отдельно.
 re!(STOP, concat!(
-    r"^(?:(?:джарвис|грок|grok|эй|ну|так|все|спасибо|пожалуйста)\s+)*(?:стоп|stop|хватит|замолчи|заткнись|остановись|отбой|тихо|умолкни|прекрати|достаточно|пока|",
-    r"(?:закрой|закончи|заверши|выключи)\s+(?:чат|разговор|диалог)|на этом все|можешь идти|свободен)(?:\s+(?:джарвис|грок|grok|уже|все|пожалуйста|спасибо))*$"
+    r"^(?:(?:джарвис|эй|ну|так|все|спасибо|пожалуйста)\s+)*(?:стоп|stop|хватит|замолчи|заткнись|остановись|отбой|тихо|умолкни|прекрати|достаточно|пока|",
+    r"(?:закрой|закончи|заверши|выключи)\s+(?:чат|разговор|диалог)|на этом все|можешь идти|свободен)(?:\s+(?:джарвис|уже|все|пожалуйста|спасибо))*$"
 ));
 re!(STOP_ALL, r"(?:^|\s)(?:стоп|stop|остановись|прекрати)(?:\s|$)");
 re!(HOME_WORDS, r"(свет|ламп|люстр|лент|торшер|пылесос|пылик|робот|кондиц|кондей|кондер|розетк|увлажнит|очистит|чайник|телевизор|яркост|сценари|штор|занавес|обогрев|вентилятор|температур)");
@@ -269,44 +269,6 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     prev[rb.len()]
 }
 
-/// Слово похоже на «Грок»: так его часто слышит распознавание.
-pub fn grok_name(w: &str) -> bool {
-    let w = w.trim();
-    if matches!(
-        w,
-        "грок"
-            | "grok"
-            | "грокк"
-            | "крок"
-            | "грог"
-            | "граг"
-            | "грак"
-            | "гроки"
-            | "грока"
-            | "гроку"
-            | "гроке"
-            | "гроком"
-            | "grock"
-            | "грокс"
-            | "брок"
-            | "грокко"
-            | "грек"
-            | "крог"
-            | "гров"
-    ) {
-        return true;
-    }
-    // «срок», «друг», «урок» отличаются одной буквой, но это обычные слова.
-    const NOT_NAME: &[&str] = &[
-        "срок", "урок", "друг", "гром", "прок", "блок", "игрок", "крот", "грот", "грош", "рок", "дрог",
-    ];
-    if NOT_NAME.contains(&w) {
-        return false;
-    }
-    let n = w.chars().count();
-    (4..=6).contains(&n) && edit_distance(w, "грок") <= 1
-}
-
 /// Слово похоже на «Джарвис» (для первых слов фразы, где имя и должно стоять).
 pub fn name_like(w: &str) -> bool {
     let w = w.to_lowercase().replace('ž', "zh").replace('š', "sh");
@@ -351,19 +313,8 @@ pub fn canon_name(text: &str) -> String {
 pub fn command_for_phrase(text: &str, phrase: &str) -> String {
     let normal = norm_text(text);
     let name = norm_text(phrase);
-    if name == "джарвис" {
-        return canon_name(text);
-    }
     if name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) {
-        let n = norm_text(text);
-        let mut words: Vec<&str> = n.split_whitespace().collect();
-        while words.first().is_some_and(|w| matches!(*w, "эй" | "слушай" | "ну" | "так")) {
-            words.remove(0);
-        }
-        if words.first().copied().is_some_and(grok_name) {
-            words.remove(0);
-        }
-        return words.join(" ");
+        return canon_name(text);
     }
     if name.is_empty() {
         return text.into();
@@ -469,13 +420,13 @@ mod tests {
         assert_eq!(command_for_phrase("Стоп, Орион", "Орион"), "стоп");
         assert_eq!(command_for_phrase("Ориончики с Марса", "Орион"), "Ориончики с Марса");
         assert_eq!(command_for_phrase("Чарлис, выключи свет", "Джарвис"), "джарвис выключи свет");
-        assert_eq!(command_for_phrase("Грок, выключи свет", "Грок"), "выключи свет");
-        assert_eq!(command_for_phrase("крок стоп", "Грок"), "стоп");
-        assert!(is_stop("грок стоп"));
     }
 
     #[test]
     fn names() {
+        assert!(has_name("Джарвис, включи свет"));
+        assert!(!has_name("Грок, включи свет"));
+        assert!(!has_name("Grok"));
         assert!(has_name("Чарлис, выключи лампу"));
         assert_eq!(canon_name("Чарлис, выключи лампу"), "джарвис выключи лампу");
         assert!(!has_name("на улице сегодня жарко"));
@@ -493,14 +444,5 @@ mod tests {
         assert!(profile_switch_target("включи детский свет").is_none());
         assert!(profile_switch_target("включи ночной режим").is_none());
         assert!(profile_switch_target("включи музыку").is_none());
-    }
-
-    #[test]
-    fn only_grok_wakes() {
-        assert!(grok_name("грока") && grok_name("грог") && grok_name("брок") && grok_name("грек"));
-        assert!(!grok_name("джарвис") && !grok_name("jarvis") && !grok_name("алиса"));
-        assert!(!grok_name("срок") && !grok_name("друг") && !grok_name("урок"));
-        assert_eq!(command_for_phrase("Грок, который час", "Грок"), "который час");
-        assert!(is_stop(&command_for_phrase("Грок, замолчи", "Грок")));
     }
 }

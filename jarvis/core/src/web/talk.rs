@@ -62,6 +62,7 @@ pub async fn say(State(app):State<App>,axum::Json(value):axum::Json<serde_json::
 }
 
 pub async fn talk(State(app): State<App>) -> Response {
+    if app.engine.mic.is_muted() { return super::bad("Микрофон выключен"); }
     app.engine.trigger("кнопка в настройках", 1.0);
     ok()
 }

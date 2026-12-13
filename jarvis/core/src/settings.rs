@@ -553,8 +553,8 @@ pub struct Settings {
     pub extra: Map<String, Value>,
 }
 
-pub const DEFAULT_PROMPT: &str = "Ты — Грок, голосовой помощник в умной колонке. Говоришь по-русски, коротко и по делу, с лёгкой иронией. Обращаешься к хозяину на «ты». Откликаешься только на имя Грок.";
-const BRO_PROMPT: &str = "Ты — Грок, но общаешься с хозяином как близкий кореш: «братишка», «бро», на «ты», с юмором и подколами, можешь крепко выразиться к месту. Говоришь коротко, живо, по-пацански, но по делу и честно. Если чего-то не знаешь — так и говоришь. Откликаешься только на имя Грок.";
+pub const DEFAULT_PROMPT: &str = "Ты — Джарвис, голосовой помощник в умной колонке. Говоришь по-русски, коротко и по делу, с лёгкой иронией, как дворецкий из фильма. Обращаешься к хозяину на «ты».";
+const BRO_PROMPT: &str = "Ты — Джарвис, но общаешься с хозяином как близкий кореш: «братишка», «бро», на «ты», с юмором и подколами, можешь крепко выразиться к месту. Говоришь коротко, живо, по-пацански, но по делу и честно. Если чего-то не знаешь — так и говоришь.";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -584,7 +584,7 @@ impl Default for Settings {
             vpn_subscriptions: vec![],
             profiles: vec![Profile {
                 id: "p1".into(),
-                name: "Грок".into(),
+                name: "Джарвис".into(),
                 color: 1,
                 mode: "live".into(),
                 effort: "low".into(),
@@ -597,7 +597,7 @@ impl Default for Settings {
             }],
             active: "p1".into(),
             prompts: vec![
-                Prompt { id: "jarvis".into(), name: "Грок".into(), text: DEFAULT_PROMPT.into() },
+                Prompt { id: "jarvis".into(), name: "Джарвис".into(), text: DEFAULT_PROMPT.into() },
                 Prompt { id: "bro".into(), name: "Братишка".into(), text: BRO_PROMPT.into() },
             ],
             live_voices: vec![],
@@ -910,6 +910,7 @@ impl Store {
         };
         let mut s: Settings = serde_json::from_slice(&data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut dirty = migrate(&mut s);
+        dirty |= restore_jarvis(&mut s, path.parent().unwrap_or(Path::new(".")));
         if s.auto_once < 1 || !contains(&data, b"\"auto_once\"") {
             // автообновление теперь по умолчанию: один раз включаем и тем, кто ставил раньше
             s.update_check = true;
@@ -1079,6 +1080,42 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
+const LEGACY_PROMPT: &str = "Ты — Грок, голосовой помощник в умной колонке. Говоришь по-русски, коротко и по делу, с лёгкой иронией. Обращаешься к хозяину на «ты». Откликаешься только на имя Грок.";
+const LEGACY_BRO_PROMPT: &str = "Ты — Грок, но общаешься с хозяином как близкий кореш: «братишка», «бро», на «ты», с юмором и подколами, можешь крепко выразиться к месту. Говоришь коротко, живо, по-пацански, но по делу и честно. Если чего-то не знаешь — так и говоришь. Откликаешься только на имя Грок.";
+
+// Меняем только штатные тексты прежней сборки. Пользовательские инструкции не редактируем.
+fn restore_jarvis(s: &mut Settings, data: &Path) -> bool {
+    let mut changed = false;
+    for prompt in &mut s.prompts {
+        if prompt.id == "jarvis" {
+            if prompt.name == "Грок" {
+                prompt.name = "Джарвис".into();
+                changed = true;
+            }
+            if prompt.text == LEGACY_PROMPT || prompt.text == DEFAULT_PROMPT.replace("Джарвис", "Грок") {
+                prompt.text = DEFAULT_PROMPT.into();
+                changed = true;
+            }
+        } else if prompt.id == "bro" && prompt.text == LEGACY_BRO_PROMPT {
+            prompt.text = BRO_PROMPT.into();
+            changed = true;
+        }
+    }
+    for profile in &mut s.profiles {
+        if profile.id == "p1" && profile.name == "Грок" {
+            profile.name = "Джарвис".into();
+            changed = true;
+        }
+    }
+    if changed && !s.wake_profile.is_empty()
+        && let Ok((word, _)) = crate::wake_profiles::get(data, &s.wake_profile)
+        && matches!(word.to_lowercase().as_str(), "грок" | "grok")
+    {
+        s.wake_profile.clear();
+    }
+    changed
+}
+
 /// Переносы старых форматов. true — файл надо переписать.
 fn migrate(s: &mut Settings) -> bool {
     let mut dirty = crate::chatgpt_accounts::ensure(s);
@@ -1126,38 +1163,6 @@ fn migrate(s: &mut Settings) -> bool {
         s.night.voice = (s.night.voice / 2).max(5);
         s.vol_scale = 2;
         dirty = true;
-    }
-    if rename_jarvis(s) {
-        dirty = true;
-    }
-    dirty
-}
-
-/// Старые настройки звали помощника Джарвисом. На колонке остаётся только имя Грок.
-fn rename_jarvis(s: &mut Settings) -> bool {
-    let mut dirty = false;
-    let fix = |t: &mut String| {
-        if t.contains("Джарвис") || t.contains("джарвис") {
-            *t = t.replace("Джарвис", "Грок").replace("джарвис", "грок");
-            true
-        } else {
-            false
-        }
-    };
-    for p in &mut s.prompts {
-        if p.id == "jarvis" || p.name == "Джарвис" || p.name == "Грок" {
-            dirty |= fix(&mut p.text);
-        }
-        if p.name == "Джарвис" {
-            p.name = "Грок".into();
-            dirty = true;
-        }
-    }
-    for p in &mut s.profiles {
-        if p.name == "Джарвис" {
-            p.name = "Грок".into();
-            dirty = true;
-        }
     }
     dirty
 }
@@ -1285,16 +1290,43 @@ mod tests {
     }
 
     #[test]
-    fn old_jarvis_name_becomes_grok() {
+    fn old_grok_wake_selection_is_reset_without_deleting_user_models() {
+        let dir = std::env::temp_dir().join(format!("jarvis-migrate-{}", rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let store = Store::open(&path).unwrap();
+        let builtin = include_bytes!("../../../models/wake.bin");
+        let profile = crate::wake_profiles::save(&dir, "Грок", builtin, &store).unwrap();
+        store.update(|s| -> io::Result<()> {
+            s.prompts[0].text = LEGACY_PROMPT.into();
+            s.wake_profile = profile.id.clone();
+            Ok(())
+        }).unwrap();
+        let migrated = Store::open(&path).unwrap();
+        assert!(migrated.with(|s| s.wake_profile.is_empty()));
+        assert!(crate::wake_profiles::get(&dir, &profile.id).is_ok());
+        let other = crate::wake_profiles::save(&dir, "Орион", builtin, &migrated).unwrap();
+        crate::wake_profiles::select(&dir, &other.id, &migrated).unwrap();
+        assert_eq!(Store::open(&path).unwrap().with(|s| s.wake_profile.clone()), other.id);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_defaults_restore_jarvis_without_changing_custom_text_or_provider() {
         let mut s = Settings::default();
-        s.prompts[0].text = "Ты — Джарвис. Откликаешься только на джарвис.".into();
-        s.prompts[0].name = "Джарвис".into();
-        s.profiles[0].name = "Джарвис".into();
-        assert!(rename_jarvis(&mut s));
-        assert_eq!(s.prompts[0].name, "Грок");
-        assert_eq!(s.profiles[0].name, "Грок");
-        assert_eq!(s.prompts[0].text, "Ты — Грок. Откликаешься только на грок.");
-        assert!(!rename_jarvis(&mut s));
+        s.prompts[0].name = "Грок".into();
+        s.prompts[0].text = LEGACY_PROMPT.into();
+        s.prompts[1].text = LEGACY_BRO_PROMPT.into();
+        s.profiles[0].name = "Грок".into();
+        s.profiles[0].engine = "grok".into();
+        assert!(restore_jarvis(&mut s, Path::new(".")));
+        assert_eq!(s.prompts[0].text, DEFAULT_PROMPT);
+        assert_eq!(s.prompts[1].text, BRO_PROMPT);
+        assert_eq!(s.profiles[0].name, "Джарвис");
+        assert_eq!(s.profiles[0].engine, "grok");
+        s.prompts[0].text = "Расскажи про Грок".into();
+        assert!(!restore_jarvis(&mut s, Path::new(".")));
+        assert_eq!(s.prompts[0].text, "Расскажи про Грок");
     }
 
     #[test]

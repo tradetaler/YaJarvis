@@ -398,16 +398,68 @@ fn write(p: &Path, v: i64) {
     }
 }
 
+/// Без Алисы никто не гасит кольцо после загрузки: на Лайт 2 оно остаётся фиолетовым (issue #94).
+/// Кольцо там — крошечный фреймбуфер («YNDX LED ring», 3x1), запись нулей его гасит.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn clear_boot_ring() {
+    let n = clear_led_framebuffers(Path::new("/sys/class/graphics"), Path::new("/dev"));
+    if n > 0 {
+        log::info!("подсветка: погасил кольцо после загрузки ({n})");
+    }
+}
+
+fn clear_led_framebuffers(sys: &Path, dev: &Path) -> usize {
+    let Ok(dir) = std::fs::read_dir(sys) else { return 0 };
+    let mut done = 0;
+    for e in dir.flatten() {
+        let fb = e.file_name();
+        let base = e.path();
+        let name = std::fs::read_to_string(base.join("name")).unwrap_or_default();
+        if !name.to_lowercase().contains("led") {
+            continue;
+        }
+        let rows = std::fs::read_to_string(base.join("virtual_size"))
+            .ok()
+            .and_then(|s| s.trim().split(',').nth(1).and_then(|h| h.trim().parse::<usize>().ok()))
+            .unwrap_or(0);
+        let stride = read_int(&base.join("stride")).max(0) as usize;
+        let bytes = stride.saturating_mul(rows);
+        // только светодиодные буферы на пару пикселей, экран не трогаем
+        if bytes == 0 || bytes > 4096 {
+            continue;
+        }
+        let ok = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dev.join(&fb))
+            .and_then(|mut f| f.write_all(&vec![0u8; bytes]));
+        if ok.is_ok() {
+            done += 1;
+        }
+    }
+    done
+}
+
 const STATION2_PIXELS: usize = 89;
+
+const RING_LEDS: usize = STATION2_PIXELS - 1;
+
+fn ring_geometry(size: &str, stride: &str, station2: bool) -> bool {
+    let (size, stride) = (size.trim(), stride.trim());
+    if size.is_empty() && stride.is_empty() {
+        return station2;
+    }
+    (size == "89,1" || (size.is_empty() && station2)) && (stride.is_empty() || stride == "356")
+}
 
 fn station_fb() -> bool {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OK.get_or_init(|| {
+        if !Path::new("/dev/fb0").exists() {
+            return false;
+        }
         let vs = std::fs::read_to_string("/sys/class/graphics/fb0/virtual_size").unwrap_or_default();
         let stride = std::fs::read_to_string("/sys/class/graphics/fb0/stride").unwrap_or_default();
-        vs.trim().starts_with("89")
-            || stride.trim() == "356"
-            || (Path::new("/dev/fb0").exists() && crate::hardware::station_model().id == "station2")
+        ring_geometry(&vs, &stride, crate::hardware::station_model().id == "station2")
     })
 }
 
@@ -740,72 +792,51 @@ impl St {
         }
     }
 
-    /// Кольцо Станции 2 — это /dev/fb0, а не /sys/class/leds. Без этого кадр подсветка не загорается.
+    // Последний пиксель зарезервирован. Палитра уже учитывает яркость и цвет корпуса.
+    fn ring_frame(&self, now: Instant) -> Option<[u8; STATION2_PIXELS * 4]> {
+        let mut buf = [0u8; STATION2_PIXELS * 4];
+        if self.off && self.mode == Mode::Off {
+            return None;
+        }
+        let k = self.bright_k.clamp(0.0, 1.0);
+        if let Some((level, opacity)) = self.vol_flash.and_then(|flash| flash.sample(now)) {
+            let n = ((level / 10.0) * RING_LEDS as f64).round() as usize;
+            let red = ((level - 1.0) / 9.0).clamp(0.0, 1.0);
+            let g = ((1.0 - red) * 180.0 * opacity * k) as u8;
+            let r = (red * 220.0 * opacity * k) as u8;
+            for i in 0..n.min(RING_LEDS) {
+                put_rgb(&mut buf, i, r, g, 0);
+            }
+        } else if self.muted {
+            for i in 0..RING_LEDS {
+                put_rgb(&mut buf, i, (90.0 * k) as u8, 0, 0);
+            }
+        } else if self.mode == Mode::Off {
+            return None;
+        } else {
+            let [r, g, b, _] = self.palette.get(self.mode);
+            let t = now.saturating_duration_since(self.since).as_secs_f64();
+            let elapsed = now.saturating_duration_since(self.lvl_at);
+            for i in 0..RING_LEDS {
+                let v = 255.0 * Self::shape_at(self.mode, RING_LEDS, elapsed, self.level, self.doa, i, t);
+                put_rgb(&mut buf, i, (r * v) as u8, (g * v) as u8, (b * v) as u8);
+            }
+        }
+        Some(buf)
+    }
+
     fn paint_station2(&self) {
         if !station_fb() {
             return;
         }
-        let vol = self.vol_flash.and_then(|flash| flash.sample(Instant::now()));
-        let active = !self.off && (self.mode != Mode::Off || vol.is_some() || self.muted);
         static LIT: Mutex<bool> = Mutex::new(false);
         let mut lit = LIT.lock().unwrap_or_else(|e| e.into_inner());
-        if !active {
-            if *lit {
-                let _ = write_fb(&[0u8; STATION2_PIXELS * 4]);
-                *lit = false;
+        if let Some(buf) = self.ring_frame(Instant::now()) {
+            if write_fb(&buf).is_ok() {
+                *lit = true;
             }
-            return;
-        }
-        let mut buf = [0u8; STATION2_PIXELS * 4];
-        let k = self.bright_k.clamp(0.25, 1.0);
-        let t = self.since.elapsed().as_secs_f64();
-        if let Some((level, opacity)) = vol {
-            let n = ((level / 10.0) * 88.0).round().clamp(0.0, 88.0) as usize;
-            let red = ((level - 1.0) / 9.0).clamp(0.0, 1.0);
-            let g = ((1.0 - red) * 180.0 * opacity * k) as u8;
-            let r = (red * 220.0 * opacity * k) as u8;
-            for i in 0..n {
-                put_rgb(&mut buf, i, r, g, 0);
-            }
-        } else if self.muted {
-            for i in 0..88 {
-                put_rgb(&mut buf, i, 90, 0, 0);
-            }
-        } else {
-            match self.mode {
-                Mode::Listening => {
-                    let pulse = 0.45 + 0.55 * (t * 2.2).sin().abs();
-                    for i in 0..88 {
-                        put_rgb(&mut buf, i, 0, (40.0 * pulse * k) as u8, (180.0 * pulse * k) as u8);
-                    }
-                }
-                Mode::Thinking => {
-                    let head = ((t * 16.0) as usize) % 88;
-                    for i in 0..12 {
-                        let v = ((i as f64 / 12.0) * 210.0 * k) as u8;
-                        put_rgb(&mut buf, (head + i) % 88, v, (v as f64 * 0.55) as u8, 0);
-                    }
-                }
-                Mode::Speaking => {
-                    let pulse = 0.4 + 0.6 * self.level.clamp(0.0, 1.0);
-                    for i in 0..88 {
-                        put_rgb(&mut buf, i, (50.0 * pulse * k) as u8, (210.0 * pulse * k) as u8, (70.0 * pulse * k) as u8);
-                    }
-                }
-                Mode::Error | Mode::Alarm => {
-                    for i in 0..88 {
-                        put_rgb(&mut buf, i, (200.0 * k) as u8, 0, 0);
-                    }
-                }
-                _ => {
-                    for i in 0..88 {
-                        put_rgb(&mut buf, i, (20.0 * k) as u8, (20.0 * k) as u8, (90.0 * k) as u8);
-                    }
-                }
-            }
-        }
-        if write_fb(&buf).is_ok() {
-            *lit = true;
+        } else if *lit && write_fb(&[0u8; STATION2_PIXELS * 4]).is_ok() {
+            *lit = false;
         }
     }
 }
@@ -900,6 +931,9 @@ impl Leds {
                     let mut st = inner.st.lock().unwrap();
                     loop {
                         if st.stopped {
+                            st.mode = Mode::Off;
+                            st.off = true;
+                            st.paint_station2();
                             break;
                         }
                         if st.mode == Mode::Off {
@@ -974,6 +1008,7 @@ impl Leds {
             c.last = -1;
         }
         st.frame();
+        st.paint_station2();
         self.inner.wake.notify_one();
     }
 
@@ -999,6 +1034,9 @@ impl Leds {
             st.style = s.effective_style().to_string();
             st.bright_k = s.brightness.clamp(0, 100) as f64 / 100.0;
             st.off = !s.enabled;
+            if st.mode == Mode::Off {
+                st.paint_station2();
+            }
         }
         if !s.enabled {
             self.set(Mode::Off);
@@ -1153,6 +1191,9 @@ impl Inner {
                 c.last = -1;
             }
             st.restore_triggers();
+            if st.muted || st.vol_flash.is_some() {
+                st.frame();
+            }
         } else {
             st.frame();
         }
@@ -1173,6 +1214,56 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_ring_framebuffer_is_cleared_but_screen_is_not() {
+        let dir = std::env::temp_dir().join(format!("jarvis-fb-test-{}", crate::settings::rand_hex(6)));
+        let (sys, dev) = (dir.join("sys"), dir.join("dev"));
+        for (fb, name, size, stride) in [("fb0", "YNDX LED ring", "3,1", "9"), ("fb1", "osd", "800,480", "3200")] {
+            std::fs::create_dir_all(sys.join(fb)).unwrap();
+            std::fs::write(sys.join(fb).join("name"), format!("{name}\n")).unwrap();
+            std::fs::write(sys.join(fb).join("virtual_size"), format!("{size}\n")).unwrap();
+            std::fs::write(sys.join(fb).join("stride"), format!("{stride}\n")).unwrap();
+        }
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("fb0"), [0x80, 0, 0xff, 0x80, 0, 0xff, 0x80, 0, 0xff]).unwrap();
+        std::fs::write(dev.join("fb1"), [7u8; 16]).unwrap();
+        assert_eq!(super::clear_led_framebuffers(&sys, &dev), 1);
+        assert_eq!(std::fs::read(dev.join("fb0")).unwrap(), vec![0u8; 9]);
+        assert_eq!(std::fs::read(dev.join("fb1")).unwrap(), vec![7u8; 16]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn station2_rejects_unrelated_displays() {
+        assert!(ring_geometry("89,1", "356", true));
+        assert!(ring_geometry("", "", true));
+        assert!(!ring_geometry("890,480", "3560", true));
+        assert!(!ring_geometry("89,480", "356", false));
+        assert!(!ring_geometry("", "356", false));
+    }
+
+    #[test]
+    fn station2_ring_uses_palette_and_returns_to_idle() {
+        let leds = Leds::new(Box::new(crate::settings::default_led));
+        let mut st = leds.inner.st.lock().unwrap();
+        let now = Instant::now();
+        assert!(st.ring_frame(now).is_none());
+        st.mode = Mode::Listening;
+        st.since = now;
+        st.palette.listening = color_rgbw("#00ff00", 50);
+        let buf = st.ring_frame(now).unwrap();
+        assert_eq!(&buf[..4], &[0, 127, 0, 0]);
+        assert_eq!(&buf[RING_LEDS * 4..], &[0; 4]);
+        st.mode = Mode::Off;
+        st.muted = true;
+        assert!(st.ring_frame(now).unwrap()[0] > 0);
+        st.off = true;
+        assert!(st.ring_frame(now).is_none());
+        st.off = false;
+        st.muted = false;
+        assert!(st.ring_frame(now).is_none());
+    }
 
     #[test]
     fn station2_pixel_is_rgb() {
