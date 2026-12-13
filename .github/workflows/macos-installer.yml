@@ -1,0 +1,41 @@
+name: Optional macOS installer
+run-name: macOS Intel for ${{ inputs.tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Тег опубликованного релиза
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    env:
+      REL_NAME: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build:installer
+      - run: rustup update stable
+      - name: Build Intel installer
+        working-directory: jarvis
+        run: |
+          export JARVIS_VERSION="${REL_NAME#v}" JARVIS_REPO="$GITHUB_REPOSITORY"
+          cargo build --locked --release -p jarvis-setup
+          cp target/release/jarvis-setup ../JarvisSetup-darwin-amd64
+      - name: Attach installer and its checksum to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=JarvisSetup-darwin-amd64
+          shasum -a 256 "$file" > "$file.sha256"
+          gh release upload "$REL_NAME" "$file" "$file.sha256"
