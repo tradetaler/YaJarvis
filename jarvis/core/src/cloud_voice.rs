@@ -208,6 +208,10 @@ impl Voice {
         };
         let prepare = async {
             match &tools {
+                Some(tools) if self.id == "grok" => {
+                    let (context, defs) = tools.prepare().await;
+                    (context, with_farewell(defs))
+                }
                 Some(tools) => tools.prepare().await,
                 None => (String::new(), vec![]),
             }
@@ -304,7 +308,10 @@ impl Voice {
         }
         let models = selected_live_models(&p);
         let (context, defs) = match &tools {
-            Some(tools) => tools.prepare().await,
+            Some(tools) => {
+                let (context, defs) = tools.prepare().await;
+                (context, with_farewell(defs))
+            }
             None => (String::new(), vec![]),
         };
         let voice = if p.voice.is_empty() { "Kore" } else { &p.voice };
@@ -588,6 +595,9 @@ impl Voice {
                 },
                 _ = interval.tick(), if started && (!gemini || tools.is_some()) => {
                     let mut pcm = self.pending.lock().unwrap().take(max_samples_per_tick);
+                    if self.dialog.farewell() {
+                        pcm.clear();
+                    }
                     if pcm.is_empty() {
                         pcm.resize(SAMPLES_PER_TICK, 0);
                     }
@@ -706,6 +716,9 @@ impl Voice {
                         diag.transcripts += 1;
                         if kind.ends_with("completed") {
                             self.dialog.on_user_final(event["transcript"].as_str().unwrap_or(""));
+                            if self.id == "grok" && tools.is_some() {
+                                self.dialog.check_farewell();
+                            }
                             self.dialog.unmute();
                         } else {
                             self.dialog.on_user(event["delta"].as_str().unwrap_or(""));
@@ -744,6 +757,9 @@ impl Voice {
                         }
                         if content["turnComplete"].as_bool() == Some(true) {
                             self.dialog.provider_turn_complete();
+                            if tools.is_some() {
+                                self.dialog.check_farewell();
+                            }
                         }
                     }
                     if kind == "session.delegation.created" {
@@ -795,6 +811,10 @@ impl Voice {
                         let Some(tools) = tools.clone() else { continue };
                         let id = self.id.clone();
                         let declared = defs.iter().any(|d| d["name"] == call["name"]);
+                        let goodbye = declared && call["name"] == "end_conversation";
+                        if goodbye {
+                            self.dialog.request_farewell();
+                        }
                         self.dialog.working(1);
                         let music_loading = music_loading.clone();
                         let handle = tasks.spawn(async move {
@@ -806,7 +826,9 @@ impl Voice {
                             if music {
                                 music_loading.fetch_add(1, Ordering::SeqCst);
                             }
-                            let result = if declared {
+                            let result = if goodbye {
+                                "Коротко попрощайся один раз, без вопросов и других действий.".to_string()
+                            } else if declared {
                                 match tokio::time::timeout(Duration::from_secs(limit), tools.call(&name, &arguments)).await {
                                     Ok(result) => result,
                                     Err(_) => {
@@ -830,6 +852,12 @@ impl Voice {
                             (name, arguments, result, payload)
                         });
                         handles.insert(call_id, handle);
+                    }
+                    if self.id == "grok" && speaking && kind == "response.done" {
+                        self.dialog.provider_turn_complete();
+                        if tools.is_some() {
+                            self.dialog.check_farewell();
+                        }
                     }
                     if speaking && ["session.output_audio.done", "response.done"].contains(&kind) {
                         speaking = false;
@@ -1037,6 +1065,22 @@ fn grok_voice_model(model: &str) -> &str {
     } else {
         "grok-voice-latest"
     }
+}
+
+fn with_farewell(mut defs: Vec<Value>) -> Vec<Value> {
+    defs.push(json!({
+        "type":"function", "name":"end_conversation",
+        "description":"Вызови перед ответом, если собеседник по смыслу прощается с тобой или завершает беседу. Не вызывай для цитат, перевода, простой благодарности или просьбы с продолжением.",
+        "parameters":{"type":"object","properties":{}}
+    }));
+    defs
+}
+
+#[test]
+fn voice_farewell_tool_preserves_other_tools() {
+    let defs = with_farewell(vec![json!({"name":"weather"})]);
+    assert_eq!(defs[0]["name"], "weather");
+    assert_eq!(defs[1]["name"], "end_conversation");
 }
 
 fn grok_session(voice: &str, instructions: &str, tools: &[Value]) -> Value {

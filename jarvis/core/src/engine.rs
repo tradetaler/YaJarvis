@@ -87,6 +87,52 @@ fn session_stuck_silent(
     since_last_voice.unwrap_or(since_ready) >= MAX_SILENT_SESSION
 }
 
+// Подтверждаем результат детектора речью рядом со словом активации.
+// Считаем сэмплы, чтобы скорость чтения очереди не влияла на пороги.
+#[derive(Default)]
+struct WakeEvidence {
+    voiced: usize,
+    silence: usize,
+    cooldown: usize,
+}
+
+impl WakeEvidence {
+    fn observe(&mut self, idle: bool, heard: bool, samples: usize) -> bool {
+        if !idle {
+            *self = Self { cooldown: RATE / 3, ..Self::default() };
+            return false;
+        }
+        if self.cooldown > 0 {
+            self.cooldown = self.cooldown.saturating_sub(samples);
+            return false;
+        }
+        if heard {
+            self.voiced = self.voiced.saturating_add(samples);
+            self.silence = 0;
+        } else {
+            self.silence = self.silence.saturating_add(samples);
+            if self.silence > RATE / 2 {
+                self.voiced = 0;
+            }
+        }
+        self.voiced >= RATE * 60 / 1000
+    }
+}
+
+#[test]
+fn idle_wake_filters_clicks_playback_tail_and_stale_speech() {
+    let mut evidence = WakeEvidence::default();
+    let frame = RATE / 50;
+    assert!(!evidence.observe(true, true, frame));
+    assert!(!evidence.observe(true, false, RATE));
+    assert!(!evidence.observe(false, true, RATE));
+    assert!(!evidence.observe(true, true, RATE / 3));
+    assert!(!evidence.observe(true, true, frame));
+    assert!(evidence.observe(true, true, 2 * frame));
+    assert!(evidence.observe(true, false, RATE / 4));
+    assert!(!evidence.observe(true, false, RATE / 3));
+}
+
 fn accept_idle_wake(saying: bool, playing: bool) -> bool {
     !saying && !playing
 }
@@ -1124,11 +1170,13 @@ impl Engine {
                 let mut activity = InputActivity::default();
                 let mut gate = BargeGate::default();
                 let mut detector_active = false;
+                let mut wake_evidence = WakeEvidence::default();
                 for raw in rx {
                     if e.mic.is_muted() {
                         if detector_active {
                             det.reset();
                             batch.reset();
+                            wake_evidence = WakeEvidence::default();
                             gate.reset();
                             detector_active = false;
                         }
@@ -1201,11 +1249,13 @@ impl Engine {
                         batch.reset();
                     }
                     detector_active = enabled;
+                    let idle = ready && enabled && !busy && live.is_none()
+                        && accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing());
+                    let speech = wake_evidence.observe(idle, heard, raw.len());
                     let hit = ready && enabled && det.feed(&raw);
                     // У живой сессии своя проверка перебивания. В простое отсеиваем эхо озвучки
                     // до обеих веток активации, включая сбор примеров для обучения.
-                    let idle_hit = hit && live.is_none() && !busy
-                        && accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing());
+                    let idle_hit = hit && idle && speech;
                     let prob = det.last_prob();
                     e.listener.last_prob.store(prob.to_bits(), Ordering::Relaxed);
                     if training_enabled {
@@ -1255,6 +1305,9 @@ impl Engine {
                         gate.reset();
                     }
                     if let Some(live) = live {
+                        if live.dialog().farewell() {
+                            continue;
+                        }
                         let barge = muted_input
                             && e.store.voice_barge_in()
                             && live.voice_barge_in()
@@ -1671,10 +1724,13 @@ impl Engine {
         if !s.city.is_empty() {
             text += &format!("\n\nХозяин живёт в городе {} — погода, время и новости по умолчанию для него.", s.city);
         }
-        text += "\n\nЕсли тебя просят замолчать или закончить разговор, не отвечай вслух и не вызывай инструменты. Останавливай музыку только по явной просьбе про музыку.\n\nКогда для ответа нужен инструмент (поиск в интернете, погода, умный дом, музыка, сложная задача), \
+        text += "\n\nЕсли тебя просят замолчать или говорят «стоп», не отвечай вслух и не вызывай инструменты. Останавливай музыку только по явной просьбе про музыку.\n\nКогда для ответа нужен инструмент (поиск в интернете, погода, умный дом, музыка, сложная задача), \
 можно ОДИН раз за ответ коротко сказать вслух живую фразу — «Секунду, гляну», «Сейчас поищу» — и сразу вызывать инструмент. \
 Если вызываешь несколько инструментов подряд или повторяешь вызов — больше никаких таких фраз: молча дождись результата и скажи итог. \
 На простые вопросы и быстрые команды (включить свет, громкость) отвечай сразу, без таких фраз.";
+        if matches!(p.engine.as_str(), "grok" | "gemini") && !p.is_classic() {
+            text += "\n\nЕсли человек прощается с тобой по смыслу, перед ответом один раз вызови end_conversation, если он доступен. Затем коротко попрощайся без встречных вопросов. Не путай прощание с цитатой, переводом, фразой «пока ничего не делай» или посторонней речью.";
+        }
         if s.is_night() {
             text += "\n\nСейчас ночь, в доме могут спать: отвечай коротко и спокойно, без длинных списков.";
         }
@@ -2219,9 +2275,11 @@ impl Engine {
         }
         let x = sess.clone().unwrap();
         let out = out.unwrap();
+        let mut farewell_at = None;
         let mut tick = Instant::now();
         loop {
             let received = out.recv_timeout(Duration::from_millis(20));
+            let drained = matches!(received, Err(RecvTimeoutError::Timeout));
             if x.dialog().take_stop_all() {
                 self.stop("голосовая команда «стоп»");
                 events.ended("stop");
@@ -2282,7 +2340,7 @@ impl Engine {
                         let wrote = self.player.write_live(&pcm).is_ok();
                         if wrote {
                             let now = Instant::now();
-                            if p.engine == "gemini" || p.is_classic() {
+                            if matches!(p.engine.as_str(), "gemini" | "grok") || p.is_classic() {
                                 self.st.lock().unwrap().echo.played(now, &pcm, x.rate());
                             }
                             if is_loud {
@@ -2316,9 +2374,11 @@ impl Engine {
                                 }
                                 speaking = false;
                                 x.dialog().touch();
-                                self.leds.set(Mode::Listening);
                                 events.speaking_end(false);
-                                events.listening("after_reply", None);
+                                if !x.dialog().farewell() {
+                                    self.leds.set(Mode::Listening);
+                                    events.listening("after_reply", None);
+                                }
                             }
                         }
                     }
@@ -2354,6 +2414,20 @@ impl Engine {
                 close(&sess);
                 return None;
             }
+            if x.dialog().farewell() {
+                let armed = farewell_at.get_or_insert_with(Instant::now);
+                let quiet = last_voice.map_or(armed.elapsed(), |t| t.elapsed().min(armed.elapsed()));
+                if (drained && !speaking && x.dialog().farewell_done(armed.elapsed(), quiet))
+                    || armed.elapsed() >= Duration::from_secs(20)
+                {
+                    events.ended("command");
+                    self.player.finish(Duration::from_secs(3));
+                    self.leds.set(Mode::Off);
+                    x.dialog().finish_turn("");
+                    close(&sess);
+                    return None;
+                }
+            }
             if close_after_flag.load(Ordering::SeqCst) || x.dialog().close_after_reply_requested() {
                 let armed = *close_armed_at.get_or_insert_with(Instant::now);
                 let wait = if x.dialog().is_turn_complete() {
@@ -2387,9 +2461,11 @@ impl Engine {
                 drop(st);
                 speaking = false;
                 x.dialog().touch();
-                self.leds.set(Mode::Listening);
                 events.speaking_end(false);
-                events.listening("after_reply", None);
+                if !x.dialog().farewell() {
+                    self.leds.set(Mode::Listening);
+                    events.listening("after_reply", None);
+                }
             }
             if x.dialog().heard_input_since(opening_at) || x.dialog().user_turns() > 0 {
                 user_spoke = true;
@@ -2404,6 +2480,9 @@ impl Engine {
                 x.dialog().finish_turn("");
                 close(&sess);
                 return None;
+            }
+            if x.dialog().farewell() {
+                continue;
             }
             let working = x.dialog().delegations() > 0;
             if working && !was_working && !speaking {
@@ -2453,7 +2532,12 @@ impl Engine {
                 return None;
             }
             let (id, text, since) = x.dialog().utterance();
-            if id != 0 && (id != checked || text != checked_text) && !x.handles_commands() {
+            // «Пока» может быть первым фрагментом просьбы. Дождёмся полной
+            // реплики в облачном обработчике, сохраняя проверку тайм-аута.
+            if id != 0 && (id != checked || text != checked_text) && !x.handles_commands()
+                && !(matches!(p.engine.as_str(), "grok" | "gemini") && !p.is_classic()
+                    && fastcmd::is_farewell(&fastcmd::command_for_phrase(&text, &self.listener.phrase())))
+            {
                 let command = fastcmd::command_for_phrase(&text, &self.listener.phrase());
                 let is_stop = fastcmd::is_stop(&command);
                 let question = fastcmd::clarification(&command);
@@ -3889,6 +3973,10 @@ fn classify_spot_command_with(
         }
         return SpotAction::Ignore;
     }
+    if fastcmd::is_farewell(phrase) {
+        // Локальный детектор отдельных слов не знает, закончена ли фраза.
+        return SpotAction::Ignore;
+    }
     if fastcmd::is_stop(phrase)
         || has("хватит")
         || has("стоп")
@@ -3912,6 +4000,11 @@ fn classify_spot_command_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn partial_goodbye_does_not_interrupt_a_command() {
+        assert!(matches!(super::classify_spot_command_with("пока", true, false, false, false, false), super::SpotAction::Ignore));
+    }
+
     #[test]
     fn chat_playback_is_not_cut_by_a_false_wake() {
         assert!(!super::accept_idle_wake(true, true));
