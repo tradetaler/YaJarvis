@@ -69,6 +69,7 @@ pub struct Dialog {
     journal: Arc<Journal>,
     route: String,
     st: Mutex<DState>,
+    farewell: AtomicBool,
     close_requested: AtomicBool,
     close_after_reply: AtomicBool,
     stop_requested: AtomicBool,
@@ -92,11 +93,32 @@ impl Dialog {
             journal,
             route: route.into(),
             st: Mutex::new(DState { model: model.into(), last_activity: Some(Instant::now()), ..Default::default() }),
+            farewell: AtomicBool::new(false),
             close_requested: AtomicBool::new(false),
             close_after_reply: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
             stop_all_requested: AtomicBool::new(false),
         }
+    }
+
+    pub fn farewell(&self) -> bool {
+        self.farewell.load(Ordering::Acquire)
+    }
+
+    pub fn request_farewell(&self) {
+        self.farewell.store(true, Ordering::Release);
+    }
+
+    pub fn check_farewell(&self) {
+        if crate::fastcmd::is_farewell(&self.st.lock().unwrap().turn_user) {
+            self.request_farewell();
+        }
+    }
+
+    pub fn farewell_done(&self, elapsed: Duration, quiet: Duration) -> bool {
+        let st = self.st.lock().unwrap();
+        (st.reply_audio && (st.turn_complete || quiet >= Duration::from_millis(900)))
+            || (!st.reply_audio && elapsed >= Duration::from_secs(4))
     }
 
     pub fn request_close(&self) {
@@ -475,6 +497,26 @@ pub fn take_mic_caught_up_with(pending: &mut Vec<i16>, limit: usize, quiet_amp: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn farewell_waits_for_final_input_and_audio() {
+        let d = Dialog::new(Arc::new(Journal::default()), "Grok", "");
+        d.on_user("Пока");
+        assert!(!d.farewell());
+        d.on_user_final("Пока ничего не делай");
+        d.check_farewell();
+        assert!(!d.farewell());
+        d.provider_turn_complete();
+        d.on_user_final("Грок, пока");
+        d.check_farewell();
+        assert!(d.farewell());
+        assert!(!d.farewell_done(Duration::ZERO, Duration::MAX));
+        assert!(d.farewell_done(Duration::from_secs(4), Duration::ZERO));
+        d.heard_voice();
+        assert!(!d.farewell_done(Duration::ZERO, Duration::ZERO));
+        d.provider_turn_complete();
+        assert!(d.farewell_done(Duration::ZERO, Duration::ZERO));
+    }
 
     #[test]
     fn short_idle_waits_for_the_first_model_reply() {
