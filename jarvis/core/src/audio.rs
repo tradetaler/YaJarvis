@@ -73,6 +73,11 @@ impl Mic {
         last > 0 && now_ms().saturating_sub(last) < 3000
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn received_frames(&self) -> bool {
+        self.seen.load(Ordering::Relaxed) != 0
+    }
+
     /// Короткое объяснение, почему звук с микрофона ещё не поступает.
     pub fn why(&self) -> String {
         if self.online() {
@@ -81,6 +86,9 @@ impl Mic {
         #[cfg(target_os = "linux")]
         {
             let no_mic = std::path::Path::new("/data/opt/jarvisd/no-mic").exists();
+            let no_alice = !no_mic
+                && (std::path::Path::new("/data/opt/jarvisd/no-alice").exists()
+                    || crate::vqe_ctl::is_standalone_vqe());
             let maps = crate::alice::voice_daemon_maps();
             let model_id = crate::hardware::station_model().id;
             let has_hifi_dsp = std::path::Path::new("/dev/hifi4dsp0").exists();
@@ -89,7 +97,7 @@ impl Mic {
             {
                 return hint.into();
             }
-            return why_from_state(no_mic, &maps, model_id, has_hifi_dsp);
+            return why_from_state(no_mic, no_alice, &maps, model_id, has_hifi_dsp);
         }
         #[cfg(not(target_os = "linux"))]
         String::new()
@@ -589,7 +597,13 @@ pub fn send_wav(sock: &std::path::Path, wav: &std::path::Path) -> std::io::Resul
 
 /// Причина отсутствия сигнала с микрофона на Linux-колонке по результатам диагностики.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn why_from_state(no_mic: bool, maps: &[String], model_id: &str, has_hifi_dsp: bool) -> String {
+pub(crate) fn why_from_state(
+    no_mic: bool,
+    no_alice: bool,
+    maps: &[String],
+    model_id: &str,
+    has_hifi_dsp: bool,
+) -> String {
     if no_mic {
         return "отключён файлом no-mic".into();
     }
@@ -604,6 +618,9 @@ pub(crate) fn why_from_state(no_mic: bool, maps: &[String], model_id: &str, has_
     }
     if !maps.is_empty() {
         return "перехват загружен, но звук не поступает, попробуйте перезагрузить колонку".into();
+    }
+    if no_alice {
+        return "автономный микрофон jarvis-vqe не передаёт звук, проверьте вкладку «Логи»".into();
     }
     String::new()
 }
@@ -674,32 +691,58 @@ mod tests {
 
     #[test]
     fn why_from_state_reports_street_and_standard_states() {
-        assert_eq!(why_from_state(true, &[], "street", true), "отключён файлом no-mic");
+        assert_eq!(why_from_state(true, false, &[], "street", true), "отключён файлом no-mic");
         assert_eq!(
-            why_from_state(false, &["7f8000 /data/opt/jarvisd/vqe_tap.so (deleted)\n".into()], "mini2", false),
+            why_from_state(false, false, &["7f8000 /data/opt/jarvisd/vqe_tap.so (deleted)\n".into()], "mini2", false),
             "библиотека микрофона обновилась, перезагрузите колонку"
         );
         assert_eq!(
-            why_from_state(false, &["7f8000 /data/opt/jarvisd/vqe_tap.so\n".into()], "street", false),
+            why_from_state(false, false, &["7f8000 /data/opt/jarvisd/vqe_tap.so\n".into()], "street", false),
             "перехват загружен, но звук с HiFi-DSP не поступает, попробуйте перезагрузить колонку"
         );
         assert_eq!(
-            why_from_state(false, &["7f8000 /system/vendor/quasar/maind\n".into()], "unknown", true),
+            why_from_state(false, false, &["7f8000 /system/vendor/quasar/maind\n".into()], "unknown", true),
             "перехват микрофона ещё не загружен в систему, перезагрузите колонку"
         );
         assert_eq!(
-            why_from_state(false, &["7f8000 /data/opt/jarvisd/vqe_tap.so\n".into()], "unknown", true),
+            why_from_state(false, false, &["7f8000 /data/opt/jarvisd/vqe_tap.so\n".into()], "unknown", true),
             "перехват загружен, но звук с HiFi-DSP не поступает, попробуйте перезагрузить колонку"
         );
         assert_eq!(
-            why_from_state(false, &["7f8000 /system/vendor/quasar/maind\n".into()], "mini2", false),
+            why_from_state(false, false, &["7f8000 /system/vendor/quasar/maind\n".into()], "mini2", false),
             "перехват микрофона ещё не загружен в систему, перезагрузите колонку"
         );
         assert_eq!(
-            why_from_state(false, &["7f8000 /data/opt/jarvisd/vqe_tap.so\n".into()], "lite", false),
+            why_from_state(false, false, &["7f8000 /data/opt/jarvisd/vqe_tap.so\n".into()], "lite", false),
             "перехват загружен, но звук не поступает, попробуйте перезагрузить колонку"
         );
-        assert_eq!(why_from_state(false, &[], "lite", false), "");
+        assert_eq!(why_from_state(false, false, &[], "lite", false), "");
+        assert_eq!(
+            why_from_state(false, true, &[], "midi", false),
+            "автономный микрофон jarvis-vqe не передаёт звук, проверьте вкладку «Логи»"
+        );
+    }
+
+    #[test]
+    fn raw_mic_discards_muted_audio_and_previous_context() {
+        let ring = super::RawMicBuf::new(4);
+        ring.push_frame(&[1, 2], false);
+        ring.push_frame(&[3, 4], true);
+        assert!(ring.recent(4).is_empty());
+        ring.push_frame(&[5, 6], false);
+        assert_eq!(ring.recent(4), vec![5, 6]);
+    }
+
+    #[test]
+    fn muted_mic_keeps_clock_and_resumes_without_resubscribing() {
+        let mic = super::Mic::new("unused.sock".into(), Box::new(|| 0));
+        let (_, rx) = mic.subscribe(2);
+        mic.set_muted(true);
+        mic.publish(vec![200, -100]);
+        assert_eq!(&*rx.try_recv().unwrap(), &[0, 0]);
+        mic.set_muted(false);
+        mic.publish(vec![200, -100]);
+        assert_eq!(&*rx.try_recv().unwrap(), &[200, -100]);
     }
 
     #[test]
@@ -725,8 +768,12 @@ impl RawMicBuf {
         })
     }
 
-    pub fn push(&self, pcm: &[i16]) {
+    fn push_frame(&self, pcm: &[i16], muted: bool) {
         let mut g = self.samples.lock().unwrap();
+        if muted {
+            g.clear();
+            return;
+        }
         for &s in pcm {
             if g.len() >= self.cap {
                 g.pop_front();
@@ -742,7 +789,7 @@ impl RawMicBuf {
     }
 }
 
-pub fn spawn_raw_mic(path: PathBuf) -> Arc<RawMicBuf> {
+pub fn spawn_raw_mic(path: PathBuf, mic: Arc<Mic>) -> Arc<RawMicBuf> {
     let ring = RawMicBuf::new(16000 * 3);
     #[cfg(unix)]
     {
@@ -769,7 +816,7 @@ pub fn spawn_raw_mic(path: PathBuf) -> Arc<RawMicBuf> {
                                     .chunks_exact(2)
                                     .map(|c| i16::from_le_bytes([c[0], c[1]]))
                                     .collect();
-                                r.push(&pcm);
+                                r.push_frame(&pcm, mic.is_muted());
                             }
                             Ok(_) => {}
                             Err(_) => break,
@@ -781,6 +828,6 @@ pub fn spawn_raw_mic(path: PathBuf) -> Arc<RawMicBuf> {
             .ok();
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = (path, mic);
     ring
 }

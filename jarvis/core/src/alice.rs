@@ -559,15 +559,53 @@ fn skip_mic_restart(model_id: &str) -> bool {
     model_id == "street"
 }
 
+#[cfg(target_os = "linux")]
+fn stalled_capture_daemon(mic: &crate::audio::Mic, model_id: &str) -> Option<i32> {
+    use std::{fs, path::Path};
+    if !matches!(model_id, "lite" | "mini2") || mic.is_muted() || !mic.received_frames() {
+        return None;
+    }
+    let uptime = fs::read_to_string("/proc/uptime").ok()?;
+    if uptime.split_whitespace().next()?.parse::<f64>().ok()? > 180.0 {
+        return None;
+    }
+    if fs::read_to_string("/proc/asound/card0/pcm1c/sub0/status").ok()?.trim() != "closed" {
+        return None;
+    }
+    voice_daemon_processes().find_map(|(path, factory_midi)| {
+        let cmdline = fs::read(path.join("cmdline")).ok()?;
+        if factory_midi || !fs::read_to_string(path.join("maps")).ok()?.lines()
+            .any(|line| line.ends_with("/vqe_tap.so"))
+            || !cmdline.split(|byte| *byte == 0).any(|arg| arg == b"--platformd")
+        {
+            return None;
+        }
+        let status = fs::read_to_string(path.join("status")).ok()?;
+        let parent = status.lines().find_map(|line| line.strip_prefix("PPid:"))?.trim();
+        let launcher = fs::read_link(Path::new("/proc").join(parent).join("exe")).ok()?;
+        if !launcher.starts_with("/system") || launcher.file_name()?.to_str()? != "quasar_launcher2" {
+            return None;
+        }
+        path.file_name()?.to_str()?.parse().ok()
+    })
+}
+
 /// На Midi/Mini Алиса стартует раньше нас со штатным профилем — микрофона нет, пока её не перезапустить.
 pub fn watch_mic(mic: std::sync::Arc<crate::audio::Mic>) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(25));
-        if mic.online() {
+        if mic.online() || mic.is_muted() || std::path::Path::new("/data/opt/jarvisd/no-alice").exists()
+            || std::path::Path::new("/data/opt/jarvisd/no-mic").exists()
+        {
             return;
         }
         let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-        if !misses_tap(&mounts, &voice_daemon_maps()) {
+        let model_id = crate::hardware::station_model().id;
+        #[cfg(target_os = "linux")]
+        let stalled = stalled_capture_daemon(&mic, model_id);
+        #[cfg(not(target_os = "linux"))]
+        let stalled: Option<i32> = None;
+        if stalled.is_none() && !misses_tap(&mounts, &voice_daemon_maps()) {
             return;
         }
         // The restart sequence below is for the current Quasar launcher.
@@ -575,7 +613,6 @@ pub fn watch_mic(mic: std::sync::Arc<crate::audio::Mic>) {
             log::info!("микрофон: на заводской прошивке Миди подключение завершится после перезагрузки колонки");
             return;
         }
-        let model_id = crate::hardware::station_model().id;
         if skip_mic_restart(model_id) {
             log::info!(
                 "микрофон: на Станции Стрит автоперезапуск Алисы отключён, чтобы не нарушать работу dsp_service"
@@ -586,16 +623,33 @@ pub fn watch_mic(mic: std::sync::Arc<crate::audio::Mic>) {
             log::info!("микрофон: Алиса снова без vqe_tap.so — второй раз не перезапускаю, нужна перезагрузка колонки");
             return;
         }
-        if !std::path::Path::new(RUN_SCRIPT).exists() {
+        if stalled.is_none() && !std::path::Path::new(RUN_SCRIPT).exists() {
             log::info!("микрофон: Алиса запустилась раньше Джарвиса, а {RUN_SCRIPT} нет — перезапускать не рискую, перезагрузите колонку");
             return;
         }
-        let _ = std::fs::write(RESTART_MARK, "1");
-        log::info!("микрофон: Алиса запустилась раньше Джарвиса (без vqe_tap.so) — перезапускаю Алису");
-        match std::process::Command::new("/bin/sh").args(["-c", RESTART_SHELL]).output() {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => return log::info!("микрофон: перезапуск Алисы не удался: {}", String::from_utf8_lossy(&o.stderr).trim()),
-            Err(e) => return log::info!("микрофон: перезапуск Алисы не удался: {e}"),
+        if std::fs::OpenOptions::new().create_new(true).write(true).open(RESTART_MARK).is_err() {
+            return;
+        }
+        if let Some(pid) = stalled {
+            #[cfg(target_os = "linux")]
+            {
+                if mic.online() || mic.is_muted() || stalled_capture_daemon(&mic, model_id) != Some(pid) {
+                    return;
+                }
+                log::info!("микрофон: штатный захват закрылся после первых кадров, перезапускаю только platformd");
+                if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+                    return log::info!("микрофон: platformd не перезапустился: {}", std::io::Error::last_os_error());
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = pid;
+        } else {
+            log::info!("микрофон: Алиса запустилась раньше Джарвиса (без vqe_tap.so) — перезапускаю Алису");
+            match std::process::Command::new("/bin/sh").args(["-c", RESTART_SHELL]).output() {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => return log::info!("микрофон: перезапуск Алисы не удался: {}", String::from_utf8_lossy(&o.stderr).trim()),
+                Err(e) => return log::info!("микрофон: перезапуск Алисы не удался: {e}"),
+            }
         }
         for i in 1..=60 {
             std::thread::sleep(Duration::from_secs(1));

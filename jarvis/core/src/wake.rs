@@ -136,7 +136,6 @@ impl Listener {
         (me, w.det)
     }
     pub fn is_default_phrase(&self) -> bool { self.default_phrase.load(std::sync::atomic::Ordering::Acquire) }
-    pub fn custom_model(&self) -> bool { self.loaded_custom.load(std::sync::atomic::Ordering::Acquire) }
     pub fn phrase(&self) -> String { self.phrase.read().unwrap().clone() }
     pub fn request_reload(&self){self.reload.store(true,std::sync::atomic::Ordering::Release);}
     pub fn take_reload(&self,data:&Path,store:&Store,training:bool)->Option<Box<dyn Wake>>{
@@ -168,6 +167,32 @@ impl Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_jarvis_models_work_with_grok_provider_and_ignore_silence() {
+        let dir = std::env::temp_dir().join(format!("jarvis-oww-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("settings.json")).unwrap();
+        store.update(|s| -> Result<(), std::io::Error> {
+            s.profiles[0].engine = "grok".into();
+            Ok(())
+        }).unwrap();
+        std::fs::write(dir.join("oww.bin"), include_bytes!("../../../models/oww.bin")).unwrap();
+        std::fs::write(dir.join("wake_oww.bin"), include_bytes!("../../../models/wake_oww.bin")).unwrap();
+        for fallback in [false, true] {
+            if fallback {
+                std::fs::write(dir.join("wake_oww.bin"), b"bad").unwrap();
+                std::fs::write(dir.join("wake.bin"), include_bytes!("../../../models/wake.bin")).unwrap();
+            }
+            let mut model = load(&dir, &store, true);
+            assert!(model.ready && !model.custom);
+            assert_eq!(model.phrase, "Джарвис");
+            for _ in 0..200 {
+                assert!(!model.det.feed(&[0; 160]));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn training_toggle_without_custom_model_does_not_reload_default_detector() {
