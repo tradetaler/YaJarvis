@@ -7,7 +7,6 @@ on:
       tag:
         description: Тег релиза
         required: true
-        default: v0.10.35
 permissions:
   contents: read
 env:
@@ -17,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.REL_NAME }}
       - name: Require release notes
         run: test -s "docs/releases/${REL_NAME#v}.md"
       - uses: actions/setup-node@v4
@@ -56,12 +57,11 @@ jobs:
           - runner: ubuntu-24.04-arm
             asset: linux-arm64
             bin: jarvis-setup
-          - runner: macos-15-intel
-            asset: darwin-amd64
-            bin: jarvis-setup
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.REL_NAME }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -92,6 +92,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.REL_NAME }}
       - uses: actions/download-artifact@v4
         with:
           path: build/release
@@ -106,3 +108,8 @@ jobs:
           fi
           sh scripts/counter-assets.sh "${REL_NAME#v}"
           gh workflow run stats.yml --ref main || true
+      - name: Queue optional macOS installer
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run macos-installer.yml --ref main -f tag="$REL_NAME"
