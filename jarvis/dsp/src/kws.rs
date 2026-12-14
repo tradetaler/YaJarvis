@@ -78,9 +78,11 @@ pub struct Kws {
     power: Vec<f32>,
     smooth: [f32; 3],
     si: usize,
+    guard: crate::WakeGuard,
     sensitivity: Box<dyn Fn() -> i64 + Send>,
     pub cooldown: u32,
     pub last_prob: f32,
+    last_wake_prob: f32,
 }
 
 fn hz_to_mel(f: f64) -> f64 {
@@ -212,9 +214,11 @@ impl Kws {
             power: vec![0.0; bins],
             smooth: [0.0; 3],
             si: 0,
+            guard: crate::WakeGuard::Off,
             sensitivity,
             cooldown: 0,
             last_prob: 0.0,
+            last_wake_prob: 0.0,
             h,
         })
     }
@@ -258,6 +262,10 @@ impl Kws {
 }
 
 impl crate::Wake for Kws {
+    fn set_guard(&mut self, guard: crate::WakeGuard) {
+        self.guard = guard;
+    }
+
     fn feed(&mut self, pcm: &[i16]) -> bool {
         self.buf.extend(pcm.iter().map(|&s| s as f32 / 32768.0));
         let mut hit = false;
@@ -276,8 +284,11 @@ impl crate::Wake for Kws {
                 self.cooldown -= 1;
                 continue;
             }
-            let s = (self.sensitivity)().clamp(1, 10) as usize;
-            if avg >= self.h.thresholds[s - 1] as f32 {
+            let threshold = self.h.thresholds[self.guard.index((self.sensitivity)())] as f32;
+            if avg >= threshold && (self.guard == crate::WakeGuard::Off
+                || self.smooth.iter().filter(|&&p| p >= threshold * 0.75).count() >= 2)
+            {
+                self.last_wake_prob = avg;
                 self.cooldown = 150; // 1,5 с
                 hit = true;
             }
@@ -291,6 +302,9 @@ impl crate::Wake for Kws {
     }
 
     fn reset(&mut self) {
+        self.buf.clear();
+        self.si = 0;
+        self.last_prob = 0.0;
         self.proj.reset();
         for l in &mut self.blocks {
             l.reset();
@@ -298,6 +312,10 @@ impl crate::Wake for Kws {
         self.head.reset();
         self.smooth = [0.0; 3];
         self.cooldown = 100; // 1 с после разговора не слушаем — хвост своей же речи
+    }
+
+    fn wake_prob(&self) -> f32 {
+        self.last_wake_prob
     }
 
     fn last_prob(&self) -> f32 {
@@ -308,6 +326,18 @@ impl crate::Wake for Kws {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reset_discards_partial_microphone_frames() {
+        use crate::Wake;
+        let mut model = Kws::load(include_bytes!("../../../models/wake.bin"), Box::new(|| 5)).unwrap();
+        model.set_guard(crate::WakeGuard::Background);
+        assert!(!model.feed(&[300; 320]));
+        assert!(!model.buf.is_empty());
+        model.reset();
+        assert!(model.buf.is_empty());
+        assert_eq!(model.last_prob(), 0.0);
+    }
+
     #[test]fn rejects_invalid_geometry_before_allocating_or_running(){
         let original=include_bytes!("../../../models/wake.bin");let n=u32::from_le_bytes(original[5..9].try_into().unwrap()) as usize;
         for (field,value) in [("hop",serde_json::json!(0)),("n_fft",serde_json::json!(513)),("channels",serde_json::json!(usize::MAX)),("dilations",serde_json::json!([0]))]{

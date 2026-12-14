@@ -48,9 +48,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: windows-latest
-            asset: windows-amd64.exe
-            bin: jarvis-setup.exe
           - runner: ubuntu-latest
             asset: linux-amd64
             bin: jarvis-setup
@@ -108,8 +105,8 @@ jobs:
           fi
           sh scripts/counter-assets.sh "${REL_NAME#v}"
           gh workflow run stats.yml --ref main || true
-      - name: Queue optional macOS installer
+      - name: Queue optional Windows and macOS installers
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run macos-installer.yml --ref main -f tag="$REL_NAME"
+        run: gh workflow run optional-installers.yml --ref main -f tag="$REL_NAME"

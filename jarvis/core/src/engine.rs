@@ -17,7 +17,7 @@ use crate::{
     tools::Tools,
     wake::Listener,
 };
-use jarvis_dsp::Wake;
+use jarvis_dsp::{Wake, WakeGuard};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -121,14 +121,50 @@ fn session_stuck_silent(
 // Подтверждаем результат детектора речью рядом со словом активации.
 // Считаем сэмплы, чтобы скорость чтения очереди не влияла на пороги.
 #[derive(Default)]
-struct WakeEvidence {
+pub(crate) struct WakeEvidence {
     voiced: usize,
     silence: usize,
     cooldown: usize,
+    // Шесть полусекундных интервалов. Не храним звук.
+    history: [usize; 6],
+    filled: usize,
+    active: usize,
 }
 
 impl WakeEvidence {
-    fn observe(&mut self, idle: bool, heard: bool, samples: usize) -> bool {
+    pub(crate) fn guard(&self, enabled: bool) -> WakeGuard {
+        if !enabled {
+            return WakeGuard::Off;
+        }
+        // Последняя секунда может быть самим обращением. Оцениваем речь до него.
+        let prior = &self.history[..4];
+        if prior.iter().sum::<usize>() >= RATE * 7 / 10
+            && prior.iter().filter(|&&n| n >= RATE / 10).count() >= 3
+        {
+            WakeGuard::Background
+        } else {
+            WakeGuard::Quiet
+        }
+    }
+
+    fn record(&mut self, heard: bool, mut samples: usize) {
+        while samples > 0 {
+            let count = samples.min(RATE / 2 - self.filled);
+            if heard {
+                self.active += count;
+            }
+            self.filled += count;
+            samples -= count;
+            if self.filled == RATE / 2 {
+                self.history.rotate_left(1);
+                self.history[5] = self.active;
+                self.filled = 0;
+                self.active = 0;
+            }
+        }
+    }
+
+    pub(crate) fn observe(&mut self, idle: bool, heard: bool, samples: usize) -> bool {
         if !idle {
             *self = Self { cooldown: RATE / 3, ..Self::default() };
             return false;
@@ -137,6 +173,7 @@ impl WakeEvidence {
             self.cooldown = self.cooldown.saturating_sub(samples);
             return false;
         }
+        self.record(heard, samples);
         if heard {
             self.voiced = self.voiced.saturating_add(samples);
             self.silence = 0;
@@ -148,6 +185,25 @@ impl WakeEvidence {
         }
         self.voiced >= RATE * 60 / 1000
     }
+}
+
+#[test]
+fn background_guard_ignores_the_wake_word_and_recovers_after_tv_stops() {
+    let mut ev = WakeEvidence::default();
+    ev.observe(true, true, RATE);
+    assert_eq!(ev.guard(true), WakeGuard::Quiet);
+    for _ in 0..6 {
+        ev.observe(true, true, RATE / 4);
+        ev.observe(true, false, RATE / 4);
+    }
+    assert_eq!(ev.guard(true), WakeGuard::Background);
+    assert_eq!(ev.guard(false), WakeGuard::Off);
+    ev.observe(true, false, RATE * 3);
+    assert_eq!(ev.guard(true), WakeGuard::Quiet);
+    ev.observe(true, true, RATE * 3);
+    assert_eq!(ev.guard(true), WakeGuard::Background);
+    ev.observe(false, false, 1);
+    assert_eq!(ev.guard(true), WakeGuard::Quiet);
 }
 
 #[test]
@@ -1214,7 +1270,11 @@ impl Engine {
                         continue;
                     }
                     let training_enabled = e.host.wake_training();
-                    if let Some(replacement)=e.listener.take_reload(&e.data,&e.store,training_enabled){det=replacement;}
+                    if let Some(replacement) = e.listener.take_reload(&e.data, &e.store, training_enabled) {
+                        det = replacement;
+                        wake_evidence = WakeEvidence::default();
+                        batch.reset();
+                    }
                     let (live, busy, muted_input, input) = {
                         let mut st = e.st.lock().unwrap();
                         if e.mic.is_muted() { continue; }
@@ -1242,7 +1302,17 @@ impl Engine {
                         (st.live.clone(), st.busy, st.echo.muted(Instant::now()), raw.clone())
                     };
                     let boost_db = e.store.mic_boost_db();
-                    let heard = !muted_input && activity.observe(&input, busy, boost_db);
+                    let enabled = !e.mic.is_muted() && e.store.wake_enabled() && !e.recording_word.load(Ordering::Acquire);
+                    let ready = e.listener.ready.load(Ordering::Relaxed);
+                    let idle = ready && enabled && !busy && live.is_none()
+                        && accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing());
+                    let mut heard = false;
+                    let mut speech = false;
+                    for frame in input.chunks(RATE / 50) {
+                        let voiced = !muted_input && activity.observe(frame, busy, boost_db);
+                        heard |= voiced;
+                        speech = wake_evidence.observe(idle, voiced, frame.len());
+                    }
                     e.input_bg_bits.store(activity.background().to_bits(), Ordering::Relaxed);
                     if heard {
                         let now = Instant::now();
@@ -1273,16 +1343,12 @@ impl Engine {
                     if e.reset_wake.swap(false, Ordering::Relaxed) {
                         det.reset();
                     }
-                    let enabled = !e.mic.is_muted() && e.store.wake_enabled() && !e.recording_word.load(Ordering::Acquire);
-                    let ready = e.listener.ready.load(Ordering::Relaxed);
                     if detector_active && !enabled {
                         det.reset();
                         batch.reset();
                     }
                     detector_active = enabled;
-                    let idle = ready && enabled && !busy && live.is_none()
-                        && accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing());
-                    let speech = wake_evidence.observe(idle, heard, raw.len());
+                    det.set_guard(wake_evidence.guard(idle && e.store.wake_guard()));
                     let hit = ready && enabled && det.feed(&raw);
                     // У живой сессии своя проверка перебивания. В простое отсеиваем эхо озвучки
                     // до обеих веток активации, включая сбор примеров для обучения.

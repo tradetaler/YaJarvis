@@ -89,9 +89,17 @@ pub fn check_file(data: &Path, wav: &Path, store: &Store) -> Result<(), String> 
     let t0 = std::time::Instant::now();
     let mut hits = vec![];
     let mut peak = 0f32;
-    for (i, chunk) in pcm.chunks(160).enumerate() {
-        if w.det.feed(chunk) {
-            hits.push(format!("{:.2} с ({:.2})", i as f64 * 0.01, w.det.wake_prob()));
+    if pcm.is_empty() {
+        return Err("Пустая запись для проверки слова".into());
+    }
+    let mut activity = crate::engine::InputActivity::default();
+    let mut evidence = crate::engine::WakeEvidence::default();
+    for (i, chunk) in pcm.chunks(320).enumerate() {
+        let heard = activity.observe(chunk, false, store.mic_boost_db());
+        let speech = evidence.observe(true, heard, chunk.len());
+        w.det.set_guard(evidence.guard(store.wake_guard()));
+        if w.det.feed(chunk) && speech {
+            hits.push(format!("{:.2} с ({:.2})", i as f64 * 0.02, w.det.wake_prob()));
         }
         peak = peak.max(w.det.last_prob());
     }

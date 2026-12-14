@@ -488,6 +488,8 @@ pub struct Settings {
     pub wake_enabled: bool,
     #[serde(default = "default_true")]
     pub wake_interrupt: bool,
+    #[serde(default = "default_true")]
+    pub wake_guard: bool,
     /// Перебивать ответ голосом: пока Джарвис говорит, в облако идёт настоящий микрофон, а не тишина.
     #[serde(default = "default_true")]
     pub voice_barge_in: bool,
@@ -603,6 +605,7 @@ impl Default for Settings {
             live_voices: vec![],
             wake_enabled: true,
             wake_interrupt: true,
+            wake_guard: true,
             voice_barge_in: true,
             wake_reply_enabled: true,
             voice_error_alice: true,
@@ -840,6 +843,7 @@ impl Settings {
 struct Hot {
     wake_enabled: AtomicBool,
     wake_interrupt: AtomicBool,
+    wake_guard: AtomicBool,
     voice_barge_in: AtomicBool,
     mic_boost_db: AtomicI64,
     mic_gain_db: AtomicI64,
@@ -859,6 +863,7 @@ impl Hot {
         Self {
             wake_enabled: AtomicBool::new(s.wake_enabled),
             wake_interrupt: AtomicBool::new(s.wake_interrupt),
+            wake_guard: AtomicBool::new(s.wake_guard),
             voice_barge_in: AtomicBool::new(s.voice_barge_in),
             mic_boost_db: AtomicI64::new(s.mic_boost_db),
             mic_gain_db: AtomicI64::new(s.mic_gain_db),
@@ -873,6 +878,7 @@ impl Hot {
     fn sync(&self, s: &Settings) {
         self.wake_enabled.store(s.wake_enabled, Ordering::Relaxed);
         self.wake_interrupt.store(s.wake_interrupt, Ordering::Relaxed);
+        self.wake_guard.store(s.wake_guard, Ordering::Relaxed);
         self.voice_barge_in.store(s.voice_barge_in, Ordering::Relaxed);
         self.mic_boost_db.store(s.mic_boost_db, Ordering::Relaxed);
         self.mic_gain_db.store(s.mic_gain_db, Ordering::Relaxed);
@@ -929,6 +935,7 @@ impl Store {
 
     pub fn wake_enabled(&self) -> bool { self.hot.wake_enabled.load(Ordering::Relaxed) }
     pub fn wake_interrupt(&self) -> bool { self.hot.wake_interrupt.load(Ordering::Relaxed) }
+    pub fn wake_guard(&self) -> bool { self.hot.wake_guard.load(Ordering::Relaxed) }
     pub fn voice_barge_in(&self) -> bool { self.hot.voice_barge_in.load(Ordering::Relaxed) }
     pub fn mic_boost_db(&self) -> i64 { self.hot.mic_boost_db.load(Ordering::Relaxed) }
     pub fn mic_gain_db(&self) -> i64 { self.hot.mic_gain_db.load(Ordering::Relaxed) }
