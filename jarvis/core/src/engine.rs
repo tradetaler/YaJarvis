@@ -69,6 +69,37 @@ const WAKE_INTERRUPT_MIN_PROB: f32 = 0.88;
 const MAX_SILENT_SESSION: Duration = Duration::from_secs(45);
 const MAX_UNANSWERED_WAKE: Duration = Duration::from_secs(15);
 
+// Неудачная запись в плеер не означает, что колонка заговорила.
+fn audible_packet(loud: bool, result: Result<(), &'static str>) -> bool {
+    loud && result.is_ok()
+}
+
+// Отдельный предел для потерянного завершения инструмента или потока.
+// Долгий ответ, ещё находящийся в очереди динамика, не обрываем.
+fn stalled_dialog(now: Instant, progress: Instant, playback_end: Option<Instant>) -> bool {
+    let last = playback_end.map_or(progress, |end| end.max(progress));
+    now.saturating_duration_since(last) >= Duration::from_secs(120)
+}
+
+#[test]
+fn rejected_audio_never_starts_speaking() {
+    assert!(!audible_packet(true, Err("плеер не запущен")));
+    assert!(!audible_packet(true, Err("плеер не успевает")));
+    assert!(!audible_packet(false, Ok(())));
+    assert!(audible_packet(true, Ok(())));
+}
+
+#[test]
+fn watchdog_handles_stuck_tools_and_preserves_playback() {
+    let start = Instant::now();
+    let later = start + Duration::from_secs(121);
+    assert!(stalled_dialog(later, start, None));
+    assert!(!stalled_dialog(later, start, Some(later)));
+    assert!(!stalled_dialog(later, start, Some(later - Duration::from_secs(1))));
+    assert!(!stalled_dialog(later, later, None));
+    assert!(stalled_dialog(later, start, Some(start)));
+}
+
 fn session_stuck_silent(
     by_word: bool,
     answered: bool,
@@ -1728,7 +1759,7 @@ impl Engine {
 можно ОДИН раз за ответ коротко сказать вслух живую фразу — «Секунду, гляну», «Сейчас поищу» — и сразу вызывать инструмент. \
 Если вызываешь несколько инструментов подряд или повторяешь вызов — больше никаких таких фраз: молча дождись результата и скажи итог. \
 На простые вопросы и быстрые команды (включить свет, громкость) отвечай сразу, без таких фраз.";
-        if matches!(p.engine.as_str(), "grok" | "gemini") && !p.is_classic() {
+        if !p.is_classic() && p.engine != "chatgpt" {
             text += "\n\nЕсли человек прощается с тобой по смыслу, перед ответом один раз вызови end_conversation, если он доступен. Затем коротко попрощайся без встречных вопросов. Не путай прощание с цитатой, переводом, фразой «пока ничего не делай» или посторонней речью.";
         }
         if s.is_night() {
@@ -2276,6 +2307,8 @@ impl Engine {
         let x = sess.clone().unwrap();
         let out = out.unwrap();
         let mut farewell_at = None;
+        let mut progress = ready_at;
+        let mut write_failed = false;
         let mut tick = Instant::now();
         loop {
             let received = out.recv_timeout(Duration::from_millis(20));
@@ -2337,48 +2370,39 @@ impl Engine {
                         if !self.player.playing() && is_loud {
                             let _ = self.start_voice(&*x); // после перебивания плеер был остановлен
                         }
-                        let wrote = self.player.write_live(&pcm).is_ok();
-                        if wrote {
-                            let now = Instant::now();
-                            if matches!(p.engine.as_str(), "gemini" | "grok") || p.is_classic() {
-                                self.st.lock().unwrap().echo.played(now, &pcm, x.rate());
+                        let result = self.player.write_live(&pcm);
+                        if let Err(reason) = result {
+                            if is_loud && !write_failed {
+                                log::warn!("разговор: плеер не принял голос: {reason}");
+                                write_failed = true;
                             }
-                            if is_loud {
+                        } else {
+                            write_failed = false;
+                            if matches!(p.engine.as_str(), "gemini" | "grok") || p.is_classic() {
+                                self.st.lock().unwrap().echo.played(Instant::now(), &pcm, x.rate());
+                            }
+                            self.leds.level(peak(&pcm) / 9000.0);
+                        }
+                        if audible_packet(is_loud, result) {
+                            let now = Instant::now();
+                            {
                                 let mut st = self.st.lock().unwrap();
                                 if !speaking || st.playback_started_at.is_none() {
                                     st.playback_started_at = Some(now);
                                 }
-                                let chunk_dur = Duration::from_secs_f64(pcm.len() as f64 / x.rate().max(1) as f64);
-                                st.playback_ends_at = Some(st.playback_ends_at.map_or(now, |end| end.max(now)) + chunk_dur);
+                                let duration = Duration::from_secs_f64(pcm.len() as f64 / x.rate().max(1) as f64);
+                                st.playback_ends_at = Some(st.playback_ends_at.map_or(now, |end| end.max(now)) + duration);
                             }
-                        }
-                        if is_loud {
                             answered = true;
                             if p.engine == "gemini" && last_voice.is_none() {
                                 log::info!("Gemini: первый голос через {:.2} с от открытия разговора", opening_at.elapsed().as_secs_f64());
                             }
-                            last_voice = Some(Instant::now());
-                        }
-                        self.leds.level(peak(&pcm) / 9000.0);
-                        if is_loud && !speaking {
-                            speaking = true;
-                            self.leds.set(Mode::Speaking);
-                            events.speaking_start();
-                        } else if !is_loud && speaking {
-                            let drained = playback_drained(self.st.lock().unwrap().playback_ends_at, Instant::now());
-                            if drained {
-                                {
-                                    let mut st = self.st.lock().unwrap();
-                                    st.playback_started_at = None;
-                                    st.playback_ends_at = None;
-                                }
-                                speaking = false;
-                                x.dialog().touch();
-                                events.speaking_end(false);
-                                if !x.dialog().farewell() {
-                                    self.leds.set(Mode::Listening);
-                                    events.listening("after_reply", None);
-                                }
+                            last_voice = Some(now);
+                            progress = now;
+                            if !speaking {
+                                speaking = true;
+                                self.leds.set(Mode::Speaking);
+                                events.speaking_start();
                             }
                         }
                     }
@@ -2414,11 +2438,15 @@ impl Engine {
                 close(&sess);
                 return None;
             }
+            if !x.handles_commands() && !x.dialog().farewell() && tick.elapsed() >= Duration::from_millis(100) {
+                x.dialog().check_farewell();
+            }
             if x.dialog().farewell() {
                 let armed = farewell_at.get_or_insert_with(Instant::now);
                 let quiet = last_voice.map_or(armed.elapsed(), |t| t.elapsed().min(armed.elapsed()));
-                if (drained && !speaking && x.dialog().farewell_done(armed.elapsed(), quiet))
-                    || armed.elapsed() >= Duration::from_secs(20)
+                if (drained && !speaking && x.dialog().delegations() == 0
+                    && x.dialog().farewell_done(armed.elapsed(), quiet))
+                    || armed.elapsed() >= Duration::from_secs(if p.is_classic() { 70 } else { 20 })
                 {
                     events.ended("command");
                     self.player.finish(Duration::from_secs(3));
@@ -2452,14 +2480,23 @@ impl Engine {
                 continue;
             }
             tick = Instant::now();
-            if speaking
-                && self.st.lock().unwrap().playback_ends_at.is_some_and(|end| Instant::now() >= end + PLAYBACK_TAIL_GRACE)
-            {
+            let playback_end = self.st.lock().unwrap().playback_ends_at;
+            if stalled_dialog(tick, progress, playback_end) {
+                log::warn!("разговор: 120 с без прогресса — закрываю зависшую сессию");
+                events.ended("error");
+                self.player.stop(true);
+                self.leds.set(Mode::Off);
+                x.dialog().finish_turn("Истекло время ожидания голосового ответа");
+                close(&sess);
+                return None;
+            }
+            if speaking && playback_drained(playback_end, tick) {
                 let mut st = self.st.lock().unwrap();
                 st.playback_started_at = None;
                 st.playback_ends_at = None;
                 drop(st);
                 speaking = false;
+                progress = tick;
                 x.dialog().touch();
                 events.speaking_end(false);
                 if !x.dialog().farewell() {
@@ -2485,6 +2522,9 @@ impl Engine {
                 continue;
             }
             let working = x.dialog().delegations() > 0;
+            if working != was_working {
+                progress = tick;
+            }
             if working && !was_working && !speaking {
                 if self.leds.phase() == Mode::Listening {
                     self.leds.set(Mode::Thinking);
@@ -2508,7 +2548,7 @@ impl Engine {
                 x.dialog().delegations(),
                 x.dialog().user_turns(),
                 ready_at.elapsed(),
-                last_voice.map(|t| t.elapsed()),
+                last_voice.map(|_| progress.elapsed()),
             ) {
                 log::info!("разговор: нет ответа модели — закрываю сессию");
                 events.ended("error");
@@ -2532,11 +2572,13 @@ impl Engine {
                 return None;
             }
             let (id, text, since) = x.dialog().utterance();
+            if id != 0 && (id != pre_checked || text != pre_checked_text) && !x.handles_commands() {
+                progress = progress.max(tick.checked_sub(since).unwrap_or(progress));
+            }
             // «Пока» может быть первым фрагментом просьбы. Дождёмся полной
             // реплики в облачном обработчике, сохраняя проверку тайм-аута.
             if id != 0 && (id != checked || text != checked_text) && !x.handles_commands()
-                && !(matches!(p.engine.as_str(), "grok" | "gemini") && !p.is_classic()
-                    && fastcmd::is_farewell(&fastcmd::command_for_phrase(&text, &self.listener.phrase())))
+                && !fastcmd::is_farewell(&text)
             {
                 let command = fastcmd::command_for_phrase(&text, &self.listener.phrase());
                 let is_stop = fastcmd::is_stop(&command);

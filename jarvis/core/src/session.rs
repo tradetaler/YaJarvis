@@ -55,6 +55,7 @@ struct DState {
     turn_bot_t0: Option<Instant>,
     reply_audio: bool,
     turn_complete: bool,
+    completed_at: Option<Instant>,
     user_end: Option<Instant>,
     muted: bool,
     muted_at: Option<Instant>,
@@ -109,8 +110,16 @@ impl Dialog {
         self.farewell.store(true, Ordering::Release);
     }
 
+    // Расшифровка может опередить звук или прийти после turnComplete.
+    // Финальная реплика надёжнее промежуточного «пока…».
     pub fn check_farewell(&self) {
-        if crate::fastcmd::is_farewell(&self.st.lock().unwrap().turn_user) {
+        let st = self.st.lock().unwrap();
+        let settled = st.user_finalized || st.user_end.is_some_and(|end| {
+            let pause = if st.turn_complete { 500 } else { 1200 };
+            end.elapsed() >= Duration::from_millis(pause)
+                && (st.turn_complete || st.reply_audio || st.turn_bot_t0.is_some())
+        });
+        if settled && crate::fastcmd::is_farewell(&st.turn_user) {
             self.request_farewell();
         }
     }
@@ -194,6 +203,7 @@ impl Dialog {
         st.turn_bot_t0 = None;
         st.reply_audio = false;
         st.turn_complete = false;
+        st.completed_at = None;
         st.user_finalized = false;
         st.finalized_len = 0;
     }
@@ -228,9 +238,40 @@ impl Dialog {
 
     /// Очередной кусочек расшифровки речи человека.
     pub fn on_user(&self, d: &str) {
+        self.user_delta(d, false);
+    }
+
+    pub fn gemini_input(&self, d: &str) {
+        self.user_delta(d, true);
+    }
+
+    fn user_delta(&self, d: &str, gemini: bool) {
+        if d.is_empty() {
+            return;
+        }
         let mut st = self.st.lock().unwrap();
         let now = Instant::now();
-        self.begin_user_fragment(&mut st, now);
+        // Gemini доставляет расшифровку независимо от звука. Поздние
+        // фрагменты ответа без текста пользователя относятся к той же реплике.
+        let late = gemini && st.turn_complete
+            && st.completed_at.is_some_and(|at| now.duration_since(at) < Duration::from_secs(2)
+                && (st.turn_user.is_empty() || st.user_end.is_some_and(|end| end >= at)
+                    || (!crate::fastcmd::is_farewell(&st.turn_user)
+                        && crate::fastcmd::is_farewell(&format!("{}{d}", st.turn_user)))));
+        if late {
+            if st.turn == 0 {
+                // Голос может прийти и без расшифровки ответа.
+                st.turn = self.journal.new_turn(&self.route, &st.model);
+                self.journal.update(st.turn, |t| t.live = true);
+            }
+            if st.turn_user.is_empty() {
+                st.user_turns += 1;
+            }
+            st.last_activity = Some(now);
+            st.user_end = Some(now);
+        } else {
+            self.begin_user_fragment(&mut st, now);
+        }
         st.user_finalized = false;
         if !d.is_empty()
             && st.finalized_len > 0
@@ -274,7 +315,9 @@ impl Dialog {
 
     pub fn provider_turn_complete(&self) {
         // Keep the text visible to the command handler until the next input arrives.
-        self.st.lock().unwrap().turn_complete = true;
+        let mut st = self.st.lock().unwrap();
+        st.turn_complete = true;
+        st.completed_at = Some(Instant::now());
     }
 
     /// Очередной кусочек текста ответа модели.
@@ -497,6 +540,47 @@ pub fn take_mic_caught_up_with(pending: &mut Vec<i16>, limit: usize, quiet_amp: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_late_transcript_preserves_finished_audio() {
+        let d = Dialog::new(Arc::new(Journal::default()), "Gemini", "");
+        d.on_bot("До встречи!");
+        d.heard_voice();
+        d.provider_turn_complete();
+        d.gemini_input("До ");
+        d.gemini_input("встречи");
+        assert_eq!(d.utterance().1, "До встречи");
+        d.st.lock().unwrap().user_end = Some(Instant::now() - Duration::from_millis(600));
+        d.check_farewell();
+        assert!(d.farewell());
+        assert!(d.farewell_done(Duration::ZERO, Duration::ZERO));
+    }
+
+    #[test]
+    fn gemini_can_deliver_audio_without_output_text_or_split_input_across_end() {
+        for first in ["", "До "] {
+            let d = Dialog::new(Arc::new(Journal::default()), "Gemini", "");
+            d.gemini_input(first);
+            d.heard_voice();
+            d.provider_turn_complete();
+            d.gemini_input(if first.is_empty() { "До встречи" } else { "встречи" });
+            assert_eq!(d.utterance().1, "До встречи");
+            assert!(d.is_turn_complete());
+            assert!(d.farewell_done(Duration::ZERO, Duration::ZERO));
+        }
+    }
+
+    #[test]
+    fn partial_farewell_waits_for_continuation() {
+        let d = Dialog::new(Arc::new(Journal::default()), "Gemini", "");
+        d.gemini_input("Пока");
+        d.provider_turn_complete();
+        d.check_farewell();
+        assert!(!d.farewell());
+        d.gemini_input(" ничего не делай");
+        d.check_farewell();
+        assert!(!d.farewell());
+    }
 
     #[test]
     fn farewell_waits_for_final_input_and_audio() {

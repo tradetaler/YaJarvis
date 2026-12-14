@@ -208,11 +208,10 @@ impl Voice {
         };
         let prepare = async {
             match &tools {
-                Some(tools) if self.id == "grok" => {
+                Some(tools) => {
                     let (context, defs) = tools.prepare().await;
                     (context, with_farewell(defs))
                 }
-                Some(tools) => tools.prepare().await,
                 None => (String::new(), vec![]),
             }
         };
@@ -716,7 +715,7 @@ impl Voice {
                         diag.transcripts += 1;
                         if kind.ends_with("completed") {
                             self.dialog.on_user_final(event["transcript"].as_str().unwrap_or(""));
-                            if self.id == "grok" && tools.is_some() {
+                            if tools.is_some() {
                                 self.dialog.check_farewell();
                             }
                             self.dialog.unmute();
@@ -744,7 +743,7 @@ impl Voice {
                             music_turn.note_other();
                         }
                         if let Some(text) = content.pointer("/inputTranscription/text").and_then(Value::as_str) {
-                            self.dialog.on_user(text);
+                            self.dialog.gemini_input(text);
                         }
                         if let Some(text) = content.pointer("/outputTranscription/text").and_then(Value::as_str) {
                             self.dialog.on_bot(text);
@@ -757,9 +756,7 @@ impl Voice {
                         }
                         if content["turnComplete"].as_bool() == Some(true) {
                             self.dialog.provider_turn_complete();
-                            if tools.is_some() {
-                                self.dialog.check_farewell();
-                            }
+                            speaking = false;
                         }
                     }
                     if kind == "session.delegation.created" {
@@ -853,13 +850,8 @@ impl Voice {
                         });
                         handles.insert(call_id, handle);
                     }
-                    if self.id == "grok" && speaking && kind == "response.done" {
+                    if speaking && matches!(kind, "session.output_audio.done" | "response.done") {
                         self.dialog.provider_turn_complete();
-                        if tools.is_some() {
-                            self.dialog.check_farewell();
-                        }
-                    }
-                    if speaking && ["session.output_audio.done", "response.done"].contains(&kind) {
                         speaking = false;
                     }
                 }
