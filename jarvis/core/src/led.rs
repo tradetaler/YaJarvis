@@ -152,6 +152,7 @@ struct St {
     clock: Vec<Chan>, // сегменты LED-часов (Мини 3 / Миди / Мини 2): у них своя анимация
     clock_one_based: bool,
     saved: HashMap<PathBuf, i64>,
+    ring_clear: RingClear,
     idle_overlay: Option<Vec<i64>>,
     mode: Mode,
     until: Option<Instant>,
@@ -437,6 +438,60 @@ fn clear_led_framebuffers(sys: &Path, dev: &Path) -> usize {
         }
     }
     done
+}
+
+// Повтор очистки выполняется потоком подсветки под тем же замком,
+// что и новые кадры. Повтор не может погасить следующий разговор.
+#[derive(Default)]
+struct RingClear {
+    pending: bool,
+    attempts: usize,
+    retry: Option<Instant>,
+}
+
+impl RingClear {
+    fn lit(&mut self) {
+        *self = Self { pending: true, ..Self::default() };
+    }
+
+    fn clear(&mut self, now: Instant, write: impl FnOnce() -> std::io::Result<()>) {
+        if !self.pending || self.retry.is_some_and(|at| now < at) {
+            return;
+        }
+        let result = write();
+        self.attempts += 1;
+        if result.is_ok() && self.attempts >= 2 {
+            *self = Self::default();
+        } else if self.attempts >= 5 {
+            if let Err(err) = result {
+                log::warn!("Станция 2: не удалось погасить панель: {err}");
+            }
+            *self = Self::default();
+        } else {
+            self.retry = Some(now + Duration::from_millis(100 * self.attempts as u64));
+        }
+    }
+}
+
+#[test]
+fn station2_clear_retries_and_yields_to_new_frames() {
+    let now = Instant::now();
+    let mut state = RingClear::default();
+    state.clear(now, || panic!("idle"));
+    state.lit();
+    state.clear(now, || Err(std::io::Error::other("busy")));
+    state.clear(now, || panic!("too early"));
+    state.clear(now + Duration::from_millis(100), || Ok(()));
+    assert!(!state.pending);
+    state.lit();
+    state.clear(now, || Ok(()));
+    assert!(state.retry.is_some());
+    state.lit();
+    assert!(state.retry.is_none());
+    for i in 0..5 {
+        state.clear(now + Duration::from_secs(i), || Err(std::io::Error::other("busy")));
+    }
+    assert!(!state.pending);
 }
 
 const STATION2_PIXELS: usize = 89;
@@ -825,18 +880,16 @@ impl St {
         Some(buf)
     }
 
-    fn paint_station2(&self) {
+    fn paint_station2(&mut self) {
         if !station_fb() {
             return;
         }
-        static LIT: Mutex<bool> = Mutex::new(false);
-        let mut lit = LIT.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(buf) = self.ring_frame(Instant::now()) {
-            if write_fb(&buf).is_ok() {
-                *lit = true;
-            }
-        } else if *lit && write_fb(&[0u8; STATION2_PIXELS * 4]).is_ok() {
-            *lit = false;
+        let now = Instant::now();
+        if let Some(buf) = self.ring_frame(now) {
+            self.ring_clear.lit();
+            let _ = write_fb(&buf);
+        } else {
+            self.ring_clear.clear(now, || write_fb(&[0u8; STATION2_PIXELS * 4]));
         }
     }
 }
@@ -902,6 +955,7 @@ impl Leds {
                 clock,
                 clock_one_based,
                 saved: HashMap::new(),
+                ring_clear: RingClear::default(),
                 idle_overlay: None,
                 mode: Mode::Off,
                 until: None,
@@ -945,6 +999,11 @@ impl Leds {
                                 continue;
                             }
                             st.paint_station2();
+                            if let Some(at) = st.ring_clear.retry {
+                                let wait = at.saturating_duration_since(Instant::now());
+                                st = inner.wake.wait_timeout(st, wait).unwrap().0;
+                                continue;
+                            }
                             if st.clock_fn.is_some() && !st.clock.is_empty() {
                                 st.frame();
                                 let (guard, _) = inner.wake.wait_timeout(st, Duration::from_secs(1)).unwrap();
@@ -1409,6 +1468,7 @@ mod tests {
                 clock: vec![],
                 clock_one_based: false,
                 saved: HashMap::new(),
+                ring_clear: RingClear::default(),
                 idle_overlay: None,
                 mode: Mode::Off,
                 until: None,
@@ -1484,6 +1544,7 @@ mod tests {
                     clock: vec![],
                     clock_one_based: false,
                     saved: HashMap::new(),
+                ring_clear: RingClear::default(),
                 idle_overlay: None,
                     mode: Mode::Off,
                     until: None,
@@ -1576,6 +1637,7 @@ mod tests {
             clock: vec![],
             clock_one_based: false,
             saved: HashMap::new(),
+                ring_clear: RingClear::default(),
                 idle_overlay: None,
             mode: Mode::Thinking,
             until: None,

@@ -90,6 +90,15 @@ impl Classic {
         let command = if context.phrase == crate::wake_profiles::DEFAULT_PHRASE { text.to_owned() }
             else { crate::fastcmd::command_for_phrase(text, &context.phrase) };
         let command = command.as_str();
+        if crate::fastcmd::is_farewell(text) {
+            self.dialog.request_farewell();
+            self.dialog.on_bot("До встречи!");
+            self.speak(context, "До встречи!", generation).await?;
+            self.dialog.heard_voice();
+            self.dialog.provider_turn_complete();
+            self.dialog.finish_turn("");
+            return Ok(());
+        }
         if crate::fastcmd::is_stop(command){
             if crate::fastcmd::is_stop_all(command) {
                 self.dialog.request_stop_all();
@@ -465,7 +474,7 @@ pub(crate) fn wav(pcm:&[i16])->Vec<u8>{
     async fn classic_pipeline_runs_lua_stt_llm_with_history_and_tts(){
         let dir=std::env::temp_dir().join(format!("jarvis-classic-lua-{}",crate::settings::rand_hex(6)));
         for (id,provides,src) in [
-            ("my-stt","stt",r#"local n=0;return {transcribe=function(req) n=n+1;assert(req.rate==16000 and req.model=='whisper-x');return {text='вопрос '..n} end}"#),
+            ("my-stt","stt",r#"local n=0;return {transcribe=function(req) n=n+1;assert(req.rate==16000 and req.model=='whisper-x');return {text=n==3 and 'Спасибо, до встречи' or 'вопрос '..n} end}"#),
             ("my-llm","llm",r#"return {chat=function(req) assert(req.model=='custom-m');if #req.messages==2 then return 'ответ 1' end;assert(#req.messages==4 and req.messages[2].content=='вопрос 1' and req.messages[3].content=='ответ 1');return 'ответ 2' end}"#),
             ("my-tts","tts",r#"return {speak=function(req) return {audio='AQABAA==',rate=16000} end}"#),
         ]{
@@ -486,6 +495,11 @@ pub(crate) fn wav(pcm:&[i16])->Vec<u8>{
         sess.turn(&ctx,vec![0;3200],0).await.unwrap();
         let pcm2=rx.recv_timeout(Duration::from_secs(2)).unwrap();assert_eq!(pcm2.len(),3);
         let items=journal.items(10);assert!(items.iter().any(|t|t.answer=="ответ 2"));
+        assert!(!sess.dialog.farewell());
+        sess.turn(&ctx, vec![0; 3200], 0).await.unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().len(), 3);
+        assert!(sess.dialog.farewell());
+        assert!(sess.dialog.farewell_done(Duration::ZERO, Duration::ZERO));
         sess.close();host.stop_all().await;std::fs::remove_dir_all(dir).unwrap();
     }
 
