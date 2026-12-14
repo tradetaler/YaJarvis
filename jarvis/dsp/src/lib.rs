@@ -5,8 +5,35 @@ pub mod audio;
 pub mod kws;
 pub mod oww;
 
+/// В шумной комнате требуем более уверенное совпадение с моделью.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WakeGuard {
+    #[default]
+    Off,
+    Quiet,
+    Background,
+}
+
+impl WakeGuard {
+    fn index(self, sensitivity: i64) -> usize {
+        let i = sensitivity.clamp(1, 10) as usize - 1;
+        if self == Self::Background { i.saturating_sub(1) } else { i }
+    }
+
+    fn confirms(self, peak: f32, neighbor: f32, threshold: f32) -> bool {
+        match self {
+            Self::Off => true,
+            // В тишине допускаем очень уверенное короткое слово. На фоне
+            // речи даже высокий одиночный пик требует второго совпадения.
+            Self::Quiet => neighbor >= threshold * 0.8 || peak >= 0.99,
+            Self::Background => neighbor >= threshold * 0.9,
+        }
+    }
+}
+
 /// Детектор слова активации: звук 16 кГц моно кусками любой длины.
 pub trait Wake: Send {
+    fn set_guard(&mut self, _guard: WakeGuard) {}
     /// true — только что прозвучало «Джарвис».
     fn feed(&mut self, pcm: &[i16]) -> bool;
     /// После разговора: не слушать хвост своей же речи.

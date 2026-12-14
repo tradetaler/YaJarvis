@@ -42,6 +42,7 @@ fn patch_settings(s: &mut Settings, v: &Value) -> Result<(), std::io::Error> {
     const ALLOWED: &[&str] = &[
         "wake_enabled",
         "wake_interrupt",
+        "wake_guard",
         "voice_barge_in",
         "wake_reply_enabled",
         "voice_error_alice",
@@ -421,6 +422,15 @@ pub async fn delete_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn background_guard_defaults_on_and_can_be_disabled() {
+        let mut settings = Settings::default();
+        assert!(settings.wake_guard);
+        patch_settings(&mut settings, &json!({"wake_guard": false})).unwrap();
+        assert!(!settings.wake_guard);
+        assert!(settings.wake_enabled);
+    }
+
     #[test]
     fn patch_preserves_secrets_and_other_switches() {
         let mut s = Settings::default();

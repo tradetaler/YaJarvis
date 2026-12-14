@@ -177,14 +177,14 @@ pub struct Oww {
     w3: Vec<f32>,
     b3: f32,
     thresholds: [f32; 10],
+    guard: crate::WakeGuard,
     sensitivity: Box<dyn Fn() -> i64 + Send>,
     buf: Vec<f32>,
     dropped: usize,
     pub ring: Vec<Vec<f32>>,
     cooldown: u32,
     pub last_prob: f32,
-    pending: u32,
-    peak: f32,
+    candidate: Option<(f32, f32, f32)>,
     pub last_wake_prob: f32,
     fft: crate::Rfft,
     frame_buf: Vec<f32>,
@@ -350,14 +350,14 @@ impl Oww {
             w3,
             b3,
             thresholds,
+            guard: crate::WakeGuard::Off,
             sensitivity,
             buf: vec![0.0; CTX],
             dropped: 0,
             ring: Vec::with_capacity(seq),
             cooldown: 0,
             last_prob: 0.0,
-            pending: 0,
-            peak: 0.0,
+            candidate: None,
             last_wake_prob: 0.0,
             fft: crate::Rfft::new(NFFT),
             frame_buf: vec![0.0; NFFT],
@@ -393,7 +393,8 @@ impl Oww {
         for pool in self.pools.iter_mut().flatten() { pool.reset(); }
         self.ring.clear();
         self.cooldown = 0;
-        self.pending = 0;
+        self.candidate = None;
+        self.last_prob = 0.0;
         let mut features = Vec::with_capacity(pcm.len() / STEP);
         self.stream(pcm, |me, end| {
             features.push((end, me.convs.last().unwrap().out.clone()));
@@ -496,32 +497,34 @@ impl Oww {
     }
 
     fn detect(&mut self, p: f32) -> bool {
+        let previous = self.last_prob;
         self.last_prob = p;
         if self.cooldown > 0 {
             self.cooldown -= 1;
             return false;
         }
-        if self.pending > 0 {
-            self.peak = self.peak.max(p);
-            self.pending -= 1;
-            if self.pending == 0 {
-                self.last_wake_prob = self.peak;
+        // Сравниваем именно соседние выходы сети (80 мс), а не несколько
+        // копий last_prob на коротких порциях микрофона.
+        if let Some((before, peak, threshold)) = self.candidate.take() {
+            if self.guard.confirms(peak.max(p), before.max(p), threshold) {
+                self.last_wake_prob = peak.max(p);
                 self.cooldown = 21;
                 return true;
             }
-            return false;
         }
-        let s = (self.sensitivity)().clamp(1, 10) as usize;
-        if p >= self.thresholds[s - 1] {
-            // ждём 1 кадр (80 мс) на хвост/пик слова вместо 240 мс
-            self.pending = 1;
-            self.peak = p;
+        let threshold = self.thresholds[self.guard.index((self.sensitivity)())];
+        if p >= threshold {
+            self.candidate = Some((previous, p, threshold));
         }
         false
     }
 }
 
 impl crate::Wake for Oww {
+    fn set_guard(&mut self, guard: crate::WakeGuard) {
+        self.guard = guard;
+    }
+
     fn feed(&mut self, pcm: &[i16]) -> bool {
         let mut hit = false;
         self.stream(pcm, |model, _| hit |= model.head_current());
@@ -531,7 +534,8 @@ impl crate::Wake for Oww {
     fn reset(&mut self) {
         // сеть потоковая: сброс контекста давал ~2,5 с «глухоты»; подавляем лишь повторный оклик
         self.cooldown = 12;
-        self.pending = 0;
+        self.candidate = None;
+        self.last_prob = 0.0;
     }
 
     fn last_prob(&self) -> f32 {
@@ -614,6 +618,38 @@ mod tests {
         extra_head.push(0);
         assert!(Oww::load(&feat, &head[..head.len() - 1], Box::new(|| 5)).is_err());
         assert!(Oww::load(&feat, &extra_head, Box::new(|| 5)).is_err());
+    }
+
+    #[test]
+    fn background_rejects_isolated_peaks_without_muting_the_next_word() {
+        let mut model = Oww::load(include_bytes!("../../../models/oww.bin"),
+            include_bytes!("../../../models/wake_oww.bin"), Box::new(|| 5)).unwrap();
+        model.set_guard(crate::WakeGuard::Background);
+        assert!(!model.detect(0.93));
+        assert!(!model.detect(0.93));
+        assert!(!model.detect(0.01));
+        assert!(!model.detect(0.999));
+        assert!(!model.detect(0.02));
+        assert_eq!(model.cooldown, 0);
+        assert!(!model.detect(0.99));
+        assert!(model.detect(0.91));
+        model.reset();
+        model.cooldown = 0;
+        assert!(!model.detect(0.94));
+        assert!(!model.detect(0.81));
+        assert!(!model.detect(0.94));
+        assert!(model.detect(0.90));
+        model.reset();
+        model.cooldown = 0;
+        model.set_guard(crate::WakeGuard::Quiet);
+        assert!(!model.detect(0.93));
+        assert!(!model.detect(0.01));
+        assert!(!model.detect(0.65));
+        assert!(!model.detect(0.94));
+        assert!(!model.detect(0.01));
+        assert!(!model.detect(0.82));
+        assert!(!model.detect(0.94));
+        assert!(model.detect(0.01));
     }
 
     #[test]
