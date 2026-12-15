@@ -232,26 +232,31 @@ impl Mic {
 /// Поднимаем слабые слоги до распознавания слова и отправки модели.
 /// Оцениваем фон до усиления. Громкие пики сразу снимают добавку.
 #[derive(Default)]
-struct FarField {
+pub(crate) struct FarField {
     activity: crate::engine::InputActivity,
     extra: f32,
 }
 
 impl FarField {
-    fn process(&mut self, pcm: &mut [i16], manual_db: i64) {
-        if manual_db >= 12 {
+    pub(crate) fn process(&mut self, pcm: &mut [i16], manual_db: i64) {
+        // Если пользователь настроил усиление вручную, оставляем его прежний предел.
+        let limit = if manual_db > 0 { 12 } else { 18 };
+        if manual_db >= limit {
             self.extra = 0.0;
             return;
         }
-        let max_gain = 10f32.powf((12 - manual_db.clamp(0, 12)) as f32 / 20.0);
+        let max_gain = 10f32.powf((limit - manual_db.max(0)) as f32 / 20.0);
         for frame in pcm.chunks_mut(MIC_RATE as usize / 50) {
-            let speech = self.activity.observe(frame, false, 12);
+            let speech = self.activity.observe(frame, false, 15);
+            // Ограничиваем добавку уровнем фона до усиления. В шумной
+            // комнате не поднимаем шум вместе с тихими согласными.
+            let max_gain = max_gain.min((48.0 / self.activity.background()).clamp(1.0, 8.0));
             let peak = frame.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as f32;
             let ceiling = (3000.0 / peak.max(1.0)).clamp(1.0, max_gain) - 1.0;
             let duration = frame.len() as f32 / MIC_RATE as f32;
             let start = self.extra.min(ceiling);
             let target = if speech { ceiling } else { 0.0 };
-            let rate = if speech { 0.035 } else { 0.120 };
+            let rate = if speech { 0.025 } else { 0.055 };
             self.extra = start + (target - start) * (duration / rate).min(1.0);
             let step = (self.extra - start) / frame.len() as f32;
             if start > 0.0 || self.extra > 0.0 {
@@ -854,6 +859,22 @@ mod tests {
         assert_eq!(&*fast.try_recv().unwrap(), &[42]);
         assert_eq!(&*fast.try_recv().unwrap(), &[0]);
         assert_eq!(mic.stats(), "muted=true frames=2 nonzero=1 subscriber_drops=1");
+    }
+
+    #[test]
+    fn far_field_adds_gain_in_quiet_rooms_and_limits_it_in_noise() {
+        for (noise, manual, min_peak, max_peak) in [(5, 0, 750, 795), (5, 6, 190, 200), (32, 0, 140, 155)] {
+            let mut far = super::FarField::default();
+            for _ in 0..120 {
+                let mut room = [noise; 160];
+                far.process(&mut room, manual);
+                assert_eq!(room, [noise; 160]);
+            }
+            let mut syllable = vec![100; 3200];
+            far.process(&mut syllable, manual);
+            let peak = *syllable.iter().max().unwrap();
+            assert!((min_peak..=max_peak).contains(&peak), "{noise} {manual} {peak}");
+        }
     }
 
     #[test]

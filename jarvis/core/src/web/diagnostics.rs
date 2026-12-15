@@ -779,6 +779,7 @@ pub(crate) struct ReportData {
     pub uptime_s: u64,
     pub mic_online: bool,
     pub mic_stats: String,
+    pub wake_stats: String,
     pub mic_why: String,
     pub mic_seen: String,
     pub mic_diag: String,
@@ -847,6 +848,7 @@ pub(crate) fn render_report(data: &ReportData, extra_secrets: &[String]) -> Stri
     let _ = writeln!(out, "uptime_s: {}", data.uptime_s);
     let _ = writeln!(out, "mic_online: {}", data.mic_online);
     let _ = writeln!(out, "mic_stats: {}", data.mic_stats);
+    let _ = writeln!(out, "wake_15s: {}", data.wake_stats);
     if !data.mic_why.is_empty() {
         let _ = writeln!(out, "mic_why: {}", redact_secrets(&data.mic_why, extra_secrets));
     }
@@ -1061,6 +1063,7 @@ pub async fn report(State(app): State<App>) -> Response {
         uptime_s: app.started.elapsed().as_secs(),
         mic_online: app.engine.mic.online(),
         mic_stats: app.engine.mic.stats(),
+        wake_stats: app.engine.listener.recent_stats(),
         mic_why: app.engine.mic.why(),
         mic_seen,
         mic_diag,
@@ -1305,6 +1308,7 @@ mod tests {
             uptime_s: 42,
             mic_online: true,
             mic_stats: String::new(),
+            wake_stats: String::new(),
             mic_why: String::new(),
             mic_seen: "6 0 160".into(),
             mic_diag: "init vqe_sym=1 force_alsa=0 alsa=111".into(),

@@ -11,6 +11,7 @@ pub enum WakeGuard {
     #[default]
     Off,
     Quiet,
+    Distant,
     Background,
 }
 
@@ -25,7 +26,7 @@ impl WakeGuard {
             Self::Off => true,
             // В тишине допускаем очень уверенное короткое слово. На фоне
             // речи даже высокий одиночный пик требует второго совпадения.
-            Self::Quiet => neighbor >= threshold * 0.8 || peak >= 0.99,
+            Self::Quiet | Self::Distant => neighbor >= threshold * 0.8 || peak >= 0.99,
             Self::Background => neighbor >= threshold * 0.9,
         }
     }

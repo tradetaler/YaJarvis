@@ -94,22 +94,34 @@ pub fn check_file(data: &Path, wav: &Path, store: &Store) -> Result<(), String> 
     }
     let mut activity = crate::engine::InputActivity::default();
     let mut evidence = crate::engine::WakeEvidence::default();
-    for (i, chunk) in pcm.chunks(320).enumerate() {
+    let mut far = crate::audio::FarField::default();
+    // На колонке детектор уже прогрет и продолжает получать кадры после
+    // фразы. Короткий файл без этих полей заканчивается до ответа сети.
+    let samples = pcm.len();
+    let mut signal = vec![0i16; 3 * 16000];
+    signal.extend(pcm);
+    signal.resize(signal.len() + 2 * 16000, 0);
+    for (i, chunk) in signal.chunks_mut(160).enumerate() {
+        if store.far_field() {
+            far.process(chunk, store.mic_gain_db());
+        }
+        jarvis_dsp::audio::gain_pcm(chunk, store.mic_gain_db());
         let heard = activity.observe(chunk, false, store.mic_boost_db());
-        let speech = evidence.observe(true, heard, chunk.len());
-        w.det.set_guard(evidence.guard(store.wake_guard()));
-        if w.det.feed(chunk) && speech {
-            hits.push(format!("{:.2} с ({:.2})", i as f64 * 0.02, w.det.wake_prob()));
+        let speech = evidence.observe_frame(true, heard, chunk);
+        let guard = evidence.guard_for_frame(store.wake_guard(), store.far_field() && w.phrase == crate::wake_profiles::DEFAULT_PHRASE);
+        w.det.set_guard(guard);
+        if w.det.feed(chunk) && evidence.accept_hit(speech, guard, w.det.wake_prob()) {
+            hits.push(format!("{:.2} с ({:.2})", i.saturating_sub(300) as f64 * 0.01, w.det.wake_prob()));
         }
         peak = peak.max(w.det.last_prob());
     }
     let el = t0.elapsed();
-    let secs = pcm.len() as f64 / 16000.0;
+    let secs = samples as f64 / 16000.0;
     println!(
         "{:.1} с звука за {:?} ({:.1}% реального времени), пик {:.3}, срабатываний {}: {}",
         secs,
         el,
-        100.0 * el.as_secs_f64() / secs,
+        100.0 * el.as_secs_f64() / (secs + 5.0),
         peak,
         hits.len(),
         hits.join(", ")
@@ -117,9 +129,32 @@ pub fn check_file(data: &Path, wav: &Path, store: &Store) -> Result<(), String> 
     Ok(())
 }
 
+/// Только счётчики за последние 15 с ожидания слова, без записи звука.
+#[derive(Default)]
+struct WakeStats {
+    samples: usize,
+    voiced: usize,
+    peak: u16,
+    score: f32,
+    hits: usize,
+    accepted: usize,
+}
+
+impl WakeStats {
+    fn add(&mut self, pcm: &[i16], heard: bool, score: f32, hit: bool, accepted: bool) {
+        self.samples += pcm.len();
+        if heard { self.voiced += pcm.len(); }
+        self.peak = self.peak.max(pcm.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0));
+        self.score = self.score.max(score);
+        self.hits += usize::from(hit);
+        self.accepted += usize::from(accepted);
+    }
+}
+
 /// Состояние слова для панели; сам детектор крутится в цикле движка разговора.
 pub struct Listener {
     pub ready: std::sync::atomic::AtomicBool,
+    stats: std::sync::Mutex<std::collections::VecDeque<(std::time::Instant, WakeStats)>>,
     pub last_prob: std::sync::atomic::AtomicU32,
     reload: std::sync::atomic::AtomicBool,
     training: std::sync::atomic::AtomicBool,
@@ -134,6 +169,7 @@ impl Listener {
         let default_phrase = w.phrase == crate::wake_profiles::DEFAULT_PHRASE;
         let me = std::sync::Arc::new(Listener {
             ready: w.ready.into(),
+            stats: Default::default(),
             last_prob: 0.into(),
             reload: false.into(),
             training: training.into(),
@@ -143,6 +179,31 @@ impl Listener {
         });
         (me, w.det)
     }
+    pub fn observe_idle(&self, pcm: &[i16], heard: bool, score: f32, hit: bool, accepted: bool) {
+        let now = std::time::Instant::now();
+        let mut stats = self.stats.lock().unwrap();
+        if stats.back().is_none_or(|(t, _)| now.duration_since(*t).as_secs() >= 1) {
+            if stats.len() >= 15 { stats.pop_front(); }
+            stats.push_back((now, WakeStats::default()));
+        }
+        stats.back_mut().unwrap().1.add(pcm, heard, score, hit, accepted);
+    }
+
+    pub fn recent_stats(&self) -> String {
+        let mut total = WakeStats::default();
+        for (t, part) in self.stats.lock().unwrap().iter() {
+            if t.elapsed().as_secs() >= 15 { continue; }
+            total.samples += part.samples;
+            total.voiced += part.voiced;
+            total.peak = total.peak.max(part.peak);
+            total.score = total.score.max(part.score);
+            total.hits += part.hits;
+            total.accepted += part.accepted;
+        }
+        format!("idle_ms={} voice_ms={} peak={} score={:.3} hits={} accepted={}",
+            total.samples / 16, total.voiced / 16, total.peak, total.score, total.hits, total.accepted)
+    }
+
     pub fn is_default_phrase(&self) -> bool { self.default_phrase.load(std::sync::atomic::Ordering::Acquire) }
     pub fn phrase(&self) -> String { self.phrase.read().unwrap().clone() }
     pub fn request_reload(&self){self.reload.store(true,std::sync::atomic::Ordering::Release);}
@@ -175,6 +236,20 @@ impl Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_stats_exclude_expired_input_and_distinguish_rejected_hits() {
+        let dir = std::env::temp_dir().join(format!("jarvis-probe-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::settings::Store::open(dir.join("settings.json")).unwrap();
+        let (listener, _) = super::Listener::new(&dir, &store, false);
+        listener.observe_idle(&[i16::MIN; 160], true, 0.92, true, false);
+        assert_eq!(listener.recent_stats(), "idle_ms=10 voice_ms=10 peak=32768 score=0.920 hits=1 accepted=0");
+        listener.stats.lock().unwrap()[0].0 -= std::time::Duration::from_secs(16);
+        listener.observe_idle(&[0; 320], false, 0.01, false, false);
+        assert_eq!(listener.recent_stats(), "idle_ms=20 voice_ms=0 peak=0 score=0.010 hits=0 accepted=0");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn bundled_jarvis_models_work_with_grok_provider_and_ignore_silence() {
