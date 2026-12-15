@@ -24,6 +24,7 @@ fn pool_after(i: usize) -> Option<(usize, usize)> {
     }
 }
 
+#[derive(Clone)]
 struct Conv {
     co: usize,
     ci: usize,
@@ -120,6 +121,7 @@ impl Conv {
     }
 }
 
+#[derive(Clone)]
 struct Pool {
     ph: usize,
     pw: usize,
@@ -161,11 +163,55 @@ impl Pool {
     }
 }
 
+// Второе окно сдвинуто на 40 мс. Первые 19 свёрток и спектр общие.
+// У последнего пулинга с шагом 2 пропускаем одну строку только на старте.
+struct HalfStep {
+    pool: Pool,
+    last: Conv,
+    started: bool,
+    ring: Vec<Vec<f32>>,
+    score: f32,
+}
+
+impl HalfStep {
+    fn push(&mut self, row: &[f32], seq: usize) {
+        if !self.started {
+            self.started = true;
+            return;
+        }
+        if self.pool.forward(row) {
+            self.last.push_row(&self.pool.out);
+            if self.last.filled == self.last.kh {
+                self.last.forward();
+                push_embedding(&mut self.ring, seq, &self.last.out);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.started = false;
+        self.pool.reset();
+        self.last.reset();
+        self.ring.clear();
+        self.score = 0.0;
+    }
+}
+
+fn push_embedding(ring: &mut Vec<Vec<f32>>, seq: usize, embedding: &[f32]) {
+    if ring.len() < seq {
+        ring.push(embedding.to_vec());
+    } else {
+        ring.rotate_left(1);
+        ring.last_mut().unwrap().copy_from_slice(embedding);
+    }
+}
+
 pub struct Oww {
     window: Vec<f32>,
     mel_sparse: Vec<(usize, Vec<f32>)>, // разрежённые полосы мел-фильтра [m] -> (start_bin, weights)
     floor: f64,
     convs: Vec<Conv>,
+    half: HalfStep,
     pools: Vec<Option<Pool>>, // pools[i] — после свёртки i (0-based)
     seq: usize,
     emb: usize,
@@ -338,6 +384,13 @@ impl Oww {
             window,
             mel_sparse,
             floor,
+            half: HalfStep {
+                pool: pools[18].as_ref().unwrap().clone(),
+                last: convs[19].clone(),
+                started: false,
+                ring: Vec::with_capacity(seq),
+                score: 0.0,
+            },
             convs,
             pools,
             seq,
@@ -392,6 +445,7 @@ impl Oww {
         for convolution in &mut self.convs { convolution.reset(); }
         for pool in self.pools.iter_mut().flatten() { pool.reset(); }
         self.ring.clear();
+        self.half.reset();
         self.cooldown = 0;
         self.candidate = None;
         self.last_prob = 0.0;
@@ -446,6 +500,9 @@ impl Oww {
                     return false;
                 }
                 c.forward();
+                if i == 18 {
+                    self.half.push(&c.out, self.seq);
+                }
                 let next_row: &[f32] = if let Some(p) = self.pools[i].as_mut() {
                     if !p.forward(&c.out) {
                         return false;
@@ -468,21 +525,27 @@ impl Oww {
 
     /// Новый отпечаток в `convs.last().unwrap().out`: по последним seq считаем вероятность «Джарвис».
     fn head_current(&mut self) -> bool {
-        let e = &self.convs.last().unwrap().out;
-        if self.ring.len() < self.seq {
-            self.ring.push(e.clone());
-        } else {
-            self.ring.rotate_left(1);
-            self.ring.last_mut().unwrap().copy_from_slice(e);
-        }
+        push_embedding(&mut self.ring, self.seq, &self.convs.last().unwrap().out);
         if self.ring.len() < self.seq {
             return false;
         }
+        let p = self.score(false);
+        let previous = self.half.score;
+        self.half.score = if self.guard == crate::WakeGuard::Distant && self.half.ring.len() == self.seq {
+            self.score(true)
+        } else {
+            0.0
+        };
+        self.detect_pair(p, previous)
+    }
+
+    fn score(&mut self, shifted: bool) -> f32 {
+        let ring = if shifted { &self.half.ring } else { &self.ring };
         let inp = self.emb * self.seq;
         for (j, out) in self.h1.iter_mut().enumerate() {
             let mut acc = self.b1[j];
             let wj = &self.w1[j * inp..(j + 1) * inp];
-            for (t, v) in self.ring.iter().enumerate() {
+            for (t, v) in ring.iter().enumerate() {
                 acc += dot(v, &wj[t * self.emb..(t + 1) * self.emb]);
             }
             *out = acc.max(0.0);
@@ -492,11 +555,15 @@ impl Oww {
             let a = (self.b2[j] + dot(&self.h1, &self.w2[j * self.h..(j + 1) * self.h])).max(0.0);
             acc += a * self.w3[j];
         }
-        let p = (1.0 / (1.0 + (-(acc as f64)).exp())) as f32;
-        self.detect(p)
+        (1.0 / (1.0 + (-(acc as f64)).exp())) as f32
     }
 
+    #[cfg(test)]
     fn detect(&mut self, p: f32) -> bool {
+        self.detect_pair(p, 0.0)
+    }
+
+    fn detect_pair(&mut self, p: f32, previous_half: f32) -> bool {
         let previous = self.last_prob;
         self.last_prob = p;
         if self.cooldown > 0 {
@@ -509,6 +576,22 @@ impl Oww {
         // следующего порога. Сохраняем проверку соседнего выхода сети.
         if self.guard == crate::WakeGuard::Distant && index < 5 {
             threshold -= (threshold - self.thresholds[index + 1]).max(0.0) / 3.0;
+        }
+        // Сильное совпадение в двух окнах уже подтверждено. Можно
+        // откликнуться сразу, не дожидаясь следующего блока в 80 мс.
+        if self.guard == crate::WakeGuard::Distant {
+            let half = self.half.score;
+            let peak = p.max(half);
+            let support = p.min(half).max(half.min(previous_half));
+            let confirmed = p >= threshold.max(0.90) && previous >= threshold * 0.8;
+            let shifted = peak >= threshold.max(0.96) && support >= threshold * 0.8;
+            let both = p.min(half) >= threshold.max(0.84);
+            if confirmed || shifted || both {
+                self.candidate = None;
+                self.last_wake_prob = if confirmed { p.max(previous) } else { peak };
+                self.cooldown = 21;
+                return true;
+            }
         }
         // Сравниваем именно соседние выходы сети (80 мс), а не несколько
         // копий last_prob на коротких порциях микрофона.
@@ -541,12 +624,13 @@ impl crate::Wake for Oww {
     fn reset(&mut self) {
         // сеть потоковая: сброс контекста давал ~2,5 с «глухоты»; подавляем лишь повторный оклик
         self.cooldown = 12;
+        self.half.score = 0.0;
         self.candidate = None;
         self.last_prob = 0.0;
     }
 
     fn last_prob(&self) -> f32 {
-        self.last_prob
+        self.last_prob.max(self.half.score)
     }
 
     fn wake_prob(&self) -> f32 {
@@ -625,6 +709,59 @@ mod tests {
         extra_head.push(0);
         assert!(Oww::load(&feat, &head[..head.len() - 1], Box::new(|| 5)).is_err());
         assert!(Oww::load(&feat, &extra_head, Box::new(|| 5)).is_err());
+    }
+
+    fn test_jarvis() -> Oww {
+        Oww::load(include_bytes!("../../../models/oww.bin"),
+            include_bytes!("../../../models/wake_oww.bin"), Box::new(|| 6)).unwrap()
+    }
+
+    #[test]
+    fn shifted_window_matches_an_independent_40_ms_offset() {
+        let mut shared = test_jarvis();
+        let mut reference = test_jarvis();
+        let mut seed = 391u32;
+        let signal: Vec<i16> = (0..STEP * 48).map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 18) as i16 - 8192
+        }).collect();
+        for chunk in signal.chunks(160) { shared.feed(chunk); }
+        reference.feed(&signal[STEP / 2..]);
+        assert_eq!(shared.half.ring.len(), shared.seq);
+        assert_eq!(shared.half.ring, reference.ring);
+        shared.embeddings(&[0; STEP]);
+        assert!(shared.half.ring.is_empty());
+    }
+
+    #[test]
+    fn confirmed_quiet_wake_is_immediate_but_isolated_scores_and_tv_are_rejected() {
+        let mut model = test_jarvis();
+        model.set_guard(crate::WakeGuard::Distant);
+        model.half.score = 0.99;
+        assert!(!model.detect_pair(0.01, 0.0));
+        assert!(model.detect_pair(0.80, 0.0));
+        assert_eq!(model.wake_prob(), 0.99);
+        assert!(!model.detect_pair(0.99, 0.99));
+        model.reset();
+        assert_eq!(model.last_prob(), 0.0);
+        model.cooldown = 0;
+        model.set_guard(crate::WakeGuard::Background);
+        model.half.score = 0.99;
+        assert!(!model.detect_pair(0.80, 0.99));
+    }
+
+    #[test]
+    fn two_strong_windows_can_confirm_first_call_only_in_distant_mode() {
+        for guard in [crate::WakeGuard::Quiet, crate::WakeGuard::Background, crate::WakeGuard::Distant] {
+            let mut model = test_jarvis();
+            model.set_guard(guard);
+            model.half.score = 0.88;
+            assert_eq!(model.detect_pair(0.86, 0.0), guard == crate::WakeGuard::Distant);
+        }
+        let mut model = test_jarvis();
+        model.set_guard(crate::WakeGuard::Distant);
+        model.half.score = 0.83;
+        assert!(!model.detect_pair(0.86, 0.0));
     }
 
     #[test]
