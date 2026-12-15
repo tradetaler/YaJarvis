@@ -51,6 +51,7 @@ fn patch_settings(s: &mut Settings, v: &Value) -> Result<(), std::io::Error> {
         "wake_sensitivity",
         "mic_boost_db",
         "mic_gain_db",
+        "far_field",
         "smart_volume",
         "memory",
         "follow_up_s",
@@ -422,6 +423,17 @@ pub async fn delete_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn far_field_switch_preserves_wake_guard_and_manual_gain() {
+        let mut settings = Settings::default();
+        for enabled in [true, false] {
+            patch_settings(&mut settings, &json!({"far_field": enabled, "mic_gain_db": 6})).unwrap();
+            assert_eq!(settings.far_field, enabled);
+            assert_eq!(settings.mic_gain_db, 6);
+            assert!(settings.wake_guard);
+        }
+    }
+
     #[test]
     fn background_guard_defaults_on_and_can_be_disabled() {
         let mut settings = Settings::default();

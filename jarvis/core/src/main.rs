@@ -365,7 +365,7 @@ async fn run(f: Flags, store: settings::Store) {
         audio::Mic::new(f.mic.clone(), Box::new(move || st.mic_gain_db()))
     };
     if cfg!(unix) {
-        mic.clone().run();
+        mic.clone().run(store.clone());
     }
     #[cfg(unix)]
     alice::watch_mic(mic.clone());
@@ -539,7 +539,18 @@ async fn run(f: Flags, store: settings::Store) {
         buttons::watch_actions(move |act| match act {
             buttons::ButtonAction::PasswordReset => web::buttons_reset(&app),
             buttons::ButtonAction::MuteToggle => {
-                if app.engine.dismiss_timer("кнопка") {
+                let dismissed = app.engine.dismiss_timer("кнопка");
+                // Обе программы видят кнопку. У события нет состояния
+                // выключателя, поэтому не вычисляем его по чётности.
+                if hardware::station_model().id == "station2"
+                    && !app.store.with(|s| s.standalone_no_alice)
+                    && !app.data_dir.join("no-alice").exists()
+                    && !vqe_ctl::is_standalone_vqe()
+                {
+                    app.engine.station2_mic_button();
+                    return;
+                }
+                if dismissed {
                     return;
                 }
                 let muted = !app.engine.mic.is_muted();

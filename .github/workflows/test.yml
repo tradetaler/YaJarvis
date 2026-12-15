@@ -19,6 +19,8 @@ jobs:
       - name: Verify vqe_tap.c build and ALSA symbol versions
         run: |
           gcc -shared -fPIC -O2 -Wall -Wextra -Werror -Wl,--version-script=station/vqe_tap.map -o /tmp/vqe_tap.so station/vqe_tap.c -ldl
+          gcc -O2 -Wall -Wextra -Werror -o /tmp/test-vqe-socket station/test_vqe_socket.c -ldl
+          /tmp/test-vqe-socket
           syms=$(readelf --dyn-syms -W /tmp/vqe_tap.so)
           printf '%s\n' "$syms" | grep -q 'snd_pcm_open@@ALSA_0.9'
           printf '%s\n' "$syms" | grep -q 'snd_pcm_hw_params@@ALSA_0.9'
