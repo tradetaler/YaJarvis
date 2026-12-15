@@ -30,6 +30,7 @@ pub struct Mic {
     subs: Mutex<HashMap<u64, SyncSender<Frame>>>,
     next: AtomicU64,
     seen: AtomicU64,
+    button_check: AtomicU64,
     frames: AtomicU64,
     nonzero: AtomicU64,
     missed_deliveries: AtomicU64,
@@ -45,6 +46,7 @@ impl Mic {
             subs: Mutex::default(),
             next: AtomicU64::new(0),
             seen: AtomicU64::new(0),
+            button_check: AtomicU64::new(0),
             frames: AtomicU64::new(0),
             nonzero: AtomicU64::new(0),
             missed_deliveries: AtomicU64::new(0),
@@ -59,6 +61,19 @@ impl Mic {
 
     pub fn is_muted(&self) -> bool {
         self.muted.load(Ordering::Acquire)
+    }
+
+    /// Проверяем только локальный приёмник. Отсутствие звука может означать
+    /// аппаратное отключение, поэтому не трогаем Алису, VQE и питание.
+    pub fn check_after_button(&self) {
+        self.button_check.store(now_ms() + 1500, Ordering::Release);
+    }
+
+    fn take_rebind(&self, now: u64) -> bool {
+        let deadline = self.button_check.load(Ordering::Acquire);
+        deadline != 0 && now >= deadline
+            && self.button_check.compare_exchange(deadline, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+            && !self.is_muted()
     }
 
     /// Подписаться: кадры по ~10 мс; медленный подписчик теряет кадры, а не тормозит остальных.
@@ -148,6 +163,10 @@ impl Mic {
         } else {
             gain_pcm(&mut pcm, (self.gain_db)());
         }
+        let pending = self.button_check.load(Ordering::Acquire);
+        if pending != 0 && self.button_check.compare_exchange(pending, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+            log::info!("Станция 2: после кнопки микрофона поступают аудиокадры");
+        }
         self.frames.fetch_add(1, Ordering::Relaxed);
         if pcm.iter().any(|&s| s != 0) {
             self.nonzero.fetch_add(1, Ordering::Relaxed);
@@ -166,13 +185,13 @@ impl Mic {
     }
 
     /// Слушать сокет (в своём потоке): упал — повтор через 3 с.
-    pub fn run(self: Arc<Self>) {
+    pub fn run(self: Arc<Self>, store: crate::settings::Store) {
         thread::Builder::new()
             .name("mic".into())
             .stack_size(128 * 1024)
             .spawn(move || {
                 loop {
-                    if let Err(e) = self.serve() {
+                    if let Err(e) = self.serve(&store) {
                         log::info!("микрофон: {e} — повтор через 3 с");
                     }
                     thread::sleep(Duration::from_secs(3));
@@ -182,13 +201,65 @@ impl Mic {
     }
 
     #[cfg(unix)]
-    fn serve(&self) -> std::io::Result<()> {
-        receive_pcm(&self.path, |pcm| self.publish(pcm))
+    fn serve(&self, store: &crate::settings::Store) -> std::io::Result<()> {
+        loop {
+            let mut far = FarField::default();
+            receive_pcm(
+                &self.path,
+                |mut pcm| {
+                    if store.far_field() && !self.is_muted() {
+                        if self.button_check.load(Ordering::Acquire) != 0 {
+                            far = FarField::default();
+                        }
+                        far.process(&mut pcm, store.mic_gain_db());
+                    } else {
+                        far = FarField::default();
+                    }
+                    self.publish(pcm);
+                },
+                || self.take_rebind(now_ms()),
+            )?;
+            log::info!("Станция 2: после кнопки нет кадров, один раз переоткрываю приёмник микрофона");
+        }
     }
 
     #[cfg(not(unix))]
-    fn serve(&self) -> std::io::Result<()> {
+    fn serve(&self, _store: &crate::settings::Store) -> std::io::Result<()> {
         Err(std::io::Error::other("микрофон есть только на колонке"))
+    }
+}
+
+/// Поднимаем слабые слоги до распознавания слова и отправки модели.
+/// Оцениваем фон до усиления. Громкие пики сразу снимают добавку.
+#[derive(Default)]
+struct FarField {
+    activity: crate::engine::InputActivity,
+    extra: f32,
+}
+
+impl FarField {
+    fn process(&mut self, pcm: &mut [i16], manual_db: i64) {
+        if manual_db >= 12 {
+            self.extra = 0.0;
+            return;
+        }
+        let max_gain = 10f32.powf((12 - manual_db.clamp(0, 12)) as f32 / 20.0);
+        for frame in pcm.chunks_mut(MIC_RATE as usize / 50) {
+            let speech = self.activity.observe(frame, false, 12);
+            let peak = frame.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as f32;
+            let ceiling = (3000.0 / peak.max(1.0)).clamp(1.0, max_gain) - 1.0;
+            let duration = frame.len() as f32 / MIC_RATE as f32;
+            let start = self.extra.min(ceiling);
+            let target = if speech { ceiling } else { 0.0 };
+            let rate = if speech { 0.035 } else { 0.120 };
+            self.extra = start + (target - start) * (duration / rate).min(1.0);
+            let step = (self.extra - start) / frame.len() as f32;
+            if start > 0.0 || self.extra > 0.0 {
+                for (i, sample) in frame.iter_mut().enumerate() {
+                    *sample = (*sample as f32 * (1.0 + start + step * (i + 1) as f32)).round() as i16;
+                }
+            }
+        }
     }
 }
 
@@ -759,7 +830,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("yj-{}.sock", crate::settings::rand_hex(6)));
         let dest = path.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        let task = std::thread::spawn(move || super::receive_pcm(&dest, |pcm| tx.send(pcm).unwrap()));
+        let task = std::thread::spawn(move || super::receive_pcm(&dest, |pcm| tx.send(pcm).unwrap(), || false));
         let client = UnixDatagram::unbound().unwrap();
         for _ in 0..200 {
             if path.exists() { break; }
@@ -786,6 +857,86 @@ mod tests {
     }
 
     #[test]
+    fn far_field_lifts_quiet_syllables_but_not_steady_room_noise_or_peaks() {
+        let mut far = super::FarField::default();
+        for _ in 0..100 {
+            let mut noise = [12i16; 160];
+            far.process(&mut noise, 0);
+            assert_eq!(noise, [12; 160]);
+        }
+        let mut spike = [12i16; 160];
+        spike[23] = i16::MIN;
+        let original = spike;
+        far.process(&mut spike, 0);
+        assert_eq!(spike, original);
+        let mut weak: Vec<i16> = (0..3200).map(|i| {
+            (55.0 * (i as f32 * std::f32::consts::TAU * 180.0 / 16000.0).sin()) as i16
+        }).collect();
+        let mut detector = crate::engine::InputActivity::with_background(12.0);
+        assert!(!detector.observe(&weak, false, 0));
+        far.process(&mut weak, 0);
+        assert!(detector.observe(&weak[1600..], false, 0));
+        let peak = weak.iter().map(|x| x.unsigned_abs()).max().unwrap();
+        assert!((190..=220).contains(&peak));
+        let mut loud = [16000i16; 160];
+        far.process(&mut loud, 0);
+        assert_eq!(loud, [16000; 160]);
+        let mut manual = [100i16; 160];
+        far.process(&mut manual, 12);
+        assert_eq!(manual, [100; 160]);
+    }
+
+    #[test]
+    fn button_rebind_is_one_shot_and_cancelled_by_frames_or_software_mute() {
+        let mic = super::Mic::new("unused.sock".into(), Box::new(|| 0));
+        assert!(!mic.take_rebind(u64::MAX));
+        mic.check_after_button();
+        mic.check_after_button();
+        assert!(!mic.take_rebind(1));
+        assert!(mic.take_rebind(u64::MAX));
+        assert!(!mic.take_rebind(u64::MAX));
+        mic.check_after_button();
+        mic.publish(vec![0; 160]);
+        assert!(!mic.take_rebind(u64::MAX));
+        mic.set_muted(true);
+        mic.check_after_button();
+        assert!(!mic.take_rebind(u64::MAX));
+        assert!(mic.is_muted());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn station2_receiver_recovers_without_replacing_subscribers() {
+        use std::{os::unix::net::UnixDatagram, time::Duration};
+        let path = std::env::temp_dir().join(format!("yj-{}.sock", crate::settings::rand_hex(6)));
+        let mic = super::Mic::new(path.clone(), Box::new(|| 0));
+        let (_, rx) = mic.subscribe(4);
+        let receiver = mic.clone();
+        let (tx, rebound) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || {
+            let path = &receiver.path;
+            super::receive_pcm(path, |pcm| receiver.publish(pcm), || receiver.take_rebind(super::now_ms())).unwrap();
+            std::fs::remove_file(path).unwrap();
+            tx.send(()).unwrap();
+            super::receive_pcm(path, |pcm| receiver.publish(pcm), || false)
+        });
+        let client = UnixDatagram::unbound().unwrap();
+        for sample in [11u8, 22] {
+            for _ in 0..200 {
+                if client.send_to(&[sample, 0], &path).is_ok() { break; }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(&*rx.recv_timeout(Duration::from_secs(2)).unwrap(), &[sample as i16]);
+            if sample == 11 {
+                mic.check_after_button();
+                rebound.recv_timeout(Duration::from_secs(6)).unwrap();
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(task.join().unwrap().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
     fn mic_online_tracks_published_frames() {
         let mic = super::Mic::new(std::path::PathBuf::from("unused.sock"), Box::new(|| 0));
         mic.publish(Vec::new());
@@ -798,9 +949,13 @@ mod tests {
 /// Оба микрофонных канала используют PCM16 LE. После удаления файла сокета
 /// recv без таймаута навсегда остаётся на старом сокете, даже если VQE снова работает.
 #[cfg(unix)]
-fn receive_pcm(path: &Path, mut publish: impl FnMut(Vec<i16>)) -> std::io::Result<()> {
+fn receive_pcm(
+    path: &Path,
+    mut publish: impl FnMut(Vec<i16>),
+    mut rebind: impl FnMut() -> bool,
+) -> std::io::Result<()> {
     use std::io::ErrorKind;
-    use std::os::unix::{fs::{FileTypeExt, PermissionsExt}, net::UnixDatagram};
+    use std::os::unix::{fs::{FileTypeExt, MetadataExt, PermissionsExt}, net::UnixDatagram};
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -812,6 +967,7 @@ fn receive_pcm(path: &Path, mut publish: impl FnMut(Vec<i16>)) -> std::io::Resul
     }
     let sock = UnixDatagram::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    let bound = path.symlink_metadata()?;
     sock.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut buf = [0u8; 4097];
     loop {
@@ -823,9 +979,13 @@ fn receive_pcm(path: &Path, mut publish: impl FnMut(Vec<i16>)) -> std::io::Resul
             Ok(_) => continue,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                // В тишине либо при аппаратном mute сокет исправен, перепривязка не нужна.
-                if !path.try_exists()? {
-                    return Err(std::io::Error::new(ErrorKind::NotFound, "исчез сокет микрофона"));
+                // Файл могли удалить и создать заново между двумя recv.
+                let current = path.symlink_metadata()?;
+                if (current.dev(), current.ino()) != (bound.dev(), bound.ino()) {
+                    return Err(std::io::Error::new(ErrorKind::NotFound, "заменён сокет микрофона"));
+                }
+                if rebind() {
+                    return Ok(());
                 }
             }
             Err(e) => return Err(e),
@@ -881,7 +1041,7 @@ pub fn spawn_raw_mic(path: PathBuf, mic: Arc<Mic>) -> Arc<RawMicBuf> {
             .name("raw-mic".into())
             .spawn(move || {
                 loop {
-                    if let Err(err) = receive_pcm(&path, |pcm| r.push_frame(&pcm, mic.is_muted())) {
+                    if let Err(err) = receive_pcm(&path, |pcm| r.push_frame(&pcm, mic.is_muted()), || false) {
                         log::warn!("сырой микрофон: {err} — повтор через 3 с");
                     }
                     thread::sleep(Duration::from_secs(3));

@@ -1060,6 +1060,13 @@ impl Leds {
         }
     }
 
+    /// Не стираем индикацию Алисы повторным гашением через 100 мс.
+    pub fn yield_station2_ring(&self) {
+        let mut st = self.inner.st.lock().unwrap();
+        st.ring_clear = RingClear::default();
+        st.vol_flash = None;
+    }
+
     pub fn set_muted(&self, muted: bool) {
         let mut st = self.inner.st.lock().unwrap();
         st.muted = muted;

@@ -610,6 +610,7 @@ fn runtime_section(app: &App, s: &crate::settings::Settings) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "разговор_идёт: {}", app.engine.talking());
     let _ = writeln!(out, "музыка_играет: {}", app.engine.music_playing());
+    let _ = writeln!(out, "дальняя_речь: {}", s.far_field);
     let _ = writeln!(out, "защита_от_фоновой_речи: {}", s.wake_guard);
     let _ = writeln!(out, "перебивание_голосом: {}", s.voice_barge_in);
     let _ = writeln!(out, "быстрый_отклик: {}", serde_json::to_string(&app.engine.wake_reply_status()).unwrap_or_default());

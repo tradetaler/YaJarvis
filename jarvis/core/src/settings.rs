@@ -501,6 +501,7 @@ pub struct Settings {
     pub wake_sensitivity: i64,
     pub mic_boost_db: i64,
     pub mic_gain_db: i64,
+    pub far_field: bool,
     pub smart_volume: bool,
     pub follow_up_s: f64,
     pub memory: MemorySettings,
@@ -614,6 +615,7 @@ impl Default for Settings {
             wake_sensitivity: 5,
             mic_boost_db: 0,
             mic_gain_db: 0,
+            far_field: crate::hardware::station_model().id == "station2",
             smart_volume: true,
             follow_up_s: 6.0,
             memory: MemorySettings::default(),
@@ -847,6 +849,7 @@ struct Hot {
     voice_barge_in: AtomicBool,
     mic_boost_db: AtomicI64,
     mic_gain_db: AtomicI64,
+    far_field: AtomicBool,
     wake_sensitivity: AtomicI64,
     train_mode: AtomicBool,
     train_voice_review: AtomicBool,
@@ -867,6 +870,7 @@ impl Hot {
             voice_barge_in: AtomicBool::new(s.voice_barge_in),
             mic_boost_db: AtomicI64::new(s.mic_boost_db),
             mic_gain_db: AtomicI64::new(s.mic_gain_db),
+            far_field: AtomicBool::new(s.far_field),
             wake_sensitivity: AtomicI64::new(s.wake_sensitivity),
             train_mode: AtomicBool::new(s.train_mode),
             train_voice_review: AtomicBool::new(s.train_voice_review),
@@ -882,6 +886,7 @@ impl Hot {
         self.voice_barge_in.store(s.voice_barge_in, Ordering::Relaxed);
         self.mic_boost_db.store(s.mic_boost_db, Ordering::Relaxed);
         self.mic_gain_db.store(s.mic_gain_db, Ordering::Relaxed);
+        self.far_field.store(s.far_field, Ordering::Relaxed);
         self.wake_sensitivity.store(s.wake_sensitivity, Ordering::Relaxed);
         self.train_mode.store(s.train_mode, Ordering::Relaxed);
         self.train_voice_review.store(s.train_voice_review, Ordering::Relaxed);
@@ -938,6 +943,7 @@ impl Store {
     pub fn wake_guard(&self) -> bool { self.hot.wake_guard.load(Ordering::Relaxed) }
     pub fn voice_barge_in(&self) -> bool { self.hot.voice_barge_in.load(Ordering::Relaxed) }
     pub fn mic_boost_db(&self) -> i64 { self.hot.mic_boost_db.load(Ordering::Relaxed) }
+    pub fn far_field(&self) -> bool { self.hot.far_field.load(Ordering::Relaxed) }
     pub fn mic_gain_db(&self) -> i64 { self.hot.mic_gain_db.load(Ordering::Relaxed) }
     pub fn wake_sensitivity(&self) -> i64 { self.hot.wake_sensitivity.load(Ordering::Relaxed) }
     pub fn train_mode(&self) -> bool { self.hot.train_mode.load(Ordering::Relaxed) }

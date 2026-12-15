@@ -202,6 +202,10 @@ static void setup(void) {
             unlink(seen_path);
             unlink(diag_path);
             sock = open_dgram(path, &dest, &dest_len);
+            if (sock < 0) {
+                static const char message[] = "socket create_failed\n";
+                append_diag_line(message, sizeof message - 1);
+            }
         }
     }
     has_vqe_symbol = dlsym(RTLD_NEXT, "YandexVqeC_GetOutputChannelData") != NULL ? 1 : 0;
@@ -251,10 +255,6 @@ __attribute__((constructor)) static void vqe_tap_ctor(void) {
                      has_vqe_symbol, force_alsa,
                      real_pcm_open != NULL, real_hw_params != NULL, real_get_channels != NULL);
     if (n > 0) append_diag_line(line, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
-    if (path && *path && sock < 0) {
-        static const char message[] = "socket create_failed\n";
-        append_diag_line(message, sizeof message - 1);
-    }
 }
 
 static short clamp_i64_s16(int64_t x) {
@@ -288,24 +288,49 @@ static void note_dgram(ssize_t written) {
     if (n > 0) append_diag_line(line, (size_t)n);
 }
 
-static void send_pcm_dgram(int fd, const struct sockaddr_un *dst, socklen_t dlen,
-                           const float *samples, size_t n, float scale) {
-    if (fd < 0) return;
+/* После переоткрытия захвата старый номер fd может уже принадлежать
+ * другому файлу maind. Не закрываем его и не блокируем звуковой поток.
+ * При пропаже получателя достаточно следующего sendto по тому же пути. */
+static void send_s16_pkt(const short *pkt, size_t samples) {
+    static unsigned char sending;
+    static unsigned retry;
+    if (!samples || !dest_len || __atomic_test_and_set(&sending, __ATOMIC_ACQUIRE)) return;
+    if (retry) {
+        retry--;
+    } else {
+        ssize_t written = -1;
+        if (sock >= 0) {
+            written = sendto(sock, pkt, samples * sizeof(short), MSG_DONTWAIT | MSG_NOSIGNAL,
+                             (const struct sockaddr *)&dest, dest_len);
+            if (written < 0 && (errno == EBADF || errno == ENOTSOCK)) sock = -1;
+        }
+        if (sock < 0) {
+            sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+            if (sock < 0) {
+                retry = 100;
+            } else {
+                written = sendto(sock, pkt, samples * sizeof(short), MSG_DONTWAIT | MSG_NOSIGNAL,
+                                 (const struct sockaddr *)&dest, dest_len);
+            }
+        }
+        note_dgram(written);
+    }
+    __atomic_clear(&sending, __ATOMIC_RELEASE);
+}
+
+static void send_pcm_dgram(const float *samples, size_t n, float scale, int raw) {
     short pkt[PKT_SAMPLES]; /* 10 мс моно 16 кГц */
     for (size_t off = 0; off < n;) {
         size_t c = n - off < PKT_SAMPLES ? n - off : PKT_SAMPLES;
         for (size_t i = 0; i < c; i++) pkt[i] = to_s16(samples[off + i], scale);
-        ssize_t written = sendto(fd, pkt, c * sizeof(short), MSG_DONTWAIT | MSG_NOSIGNAL,
-                     (const struct sockaddr *)dst, dlen);
-        if (fd == sock) note_dgram(written);
+        if (raw) {
+            sendto(raw_sock, pkt, c * sizeof(short), MSG_DONTWAIT | MSG_NOSIGNAL,
+                   (const struct sockaddr *)&raw_dest, raw_dest_len);
+        } else {
+            send_s16_pkt(pkt, c);
+        }
         off += c;
     }
-}
-
-static void send_s16_pkt(const short *pkt, size_t samples) {
-    if (sock < 0 || !samples) return;
-    note_dgram(sendto(sock, pkt, samples * sizeof(short), MSG_DONTWAIT | MSG_NOSIGNAL,
-                      (const struct sockaddr *)&dest, dest_len));
 }
 
 static struct alsa_slot *find_slot_locked(void *pcm, int create) {
@@ -513,9 +538,9 @@ void *YandexVqeC_GetOutputChannelData(void *engine, unsigned int kind, unsigned 
             __atomic_store_n(&vqe_seen, 1, __ATOMIC_RELAXED);
             note_channel(kind, index, *frames);
             if (kind == want_kind && index == want_index) {
-                send_pcm_dgram(sock, &dest, dest_len, *data, *frames, gain);
+                send_pcm_dgram(*data, *frames, gain, 0);
             } else if (raw_sock >= 0 && kind == 1 && index == 0) {
-                send_pcm_dgram(raw_sock, &raw_dest, raw_dest_len, *data, *frames, 1.0f);
+                send_pcm_dgram(*data, *frames, 1.0f, 1);
             }
         }
     }

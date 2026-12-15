@@ -1269,6 +1269,12 @@ impl Engine {
                         }
                         continue;
                     }
+                    if e.reset_wake.swap(false, Ordering::AcqRel) {
+                        det.reset();
+                        batch.reset();
+                        wake_evidence = WakeEvidence::default();
+                        gate.reset();
+                    }
                     let training_enabled = e.host.wake_training();
                     if let Some(replacement) = e.listener.take_reload(&e.data, &e.store, training_enabled) {
                         det = replacement;
@@ -1339,9 +1345,6 @@ impl Engine {
                         } else {
                             c.idle();
                         }
-                    }
-                    if e.reset_wake.swap(false, Ordering::Relaxed) {
-                        det.reset();
                     }
                     if detector_active && !enabled {
                         det.reset();
@@ -1621,24 +1624,36 @@ impl Engine {
         }
     }
 
+    fn reset_mic_input(&self) {
+        let active = {
+            let mut st = self.st.lock().unwrap();
+            st.ring.clear();
+            st.hold.clear();
+            st.holding = false;
+            st.pending_wake = false;
+            st.busy || st.live.is_some()
+        };
+        self.raw_mic.clear();
+        self.reset_wake.store(true, Ordering::Release);
+        if active {
+            self.end_chat("микрофон выключен");
+        }
+    }
+
     pub fn set_mic_muted(&self, muted: bool) {
         self.mic.set_muted(muted);
         if muted {
-            let active = {
-                let mut st = self.st.lock().unwrap();
-                st.ring.clear();
-                st.hold.clear();
-                st.holding = false;
-                st.pending_wake = false;
-                st.busy || st.live.is_some()
-            };
-            self.raw_mic.clear();
-            self.reset_wake.store(true, Ordering::Release);
-            if active {
-                self.end_chat("микрофон выключен");
-            }
+            self.reset_mic_input();
         }
         self.leds.set_muted(muted);
+    }
+
+    /// Штатная Алиса управляет питанием и красным индикатором.
+    /// Программный запрет из Home Assistant остаётся в силе.
+    pub fn station2_mic_button(&self) {
+        self.reset_mic_input();
+        self.leds.yield_station2_ring();
+        self.mic.check_after_button();
     }
 
     /// Идёт ли разговор (или он открывается).
@@ -4868,6 +4883,29 @@ mod tests {
                 "{res2:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn station2_button_does_not_toggle_software_mute() {
+        let dir = std::env::temp_dir().join(format!("jarvis-button-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let e = new_test_engine(&dir);
+        {
+            let mut st = e.st.lock().unwrap();
+            st.hold.push(42);
+            st.pending_wake = true;
+            st.busy = true;
+        }
+        for _ in 0..3 {
+            e.station2_mic_button();
+            assert!(!e.mic.is_muted());
+            let st = e.st.lock().unwrap();
+            assert!(st.aborted && st.hold.is_empty() && !st.pending_wake);
+        }
+        e.set_mic_muted(true);
+        e.station2_mic_button();
+        assert!(e.mic.is_muted());
         let _ = std::fs::remove_dir_all(dir);
     }
 
