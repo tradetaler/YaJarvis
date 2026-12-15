@@ -503,16 +503,23 @@ impl Oww {
             self.cooldown -= 1;
             return false;
         }
+        let index = self.guard.index((self.sensitivity)());
+        let mut threshold = self.thresholds[index];
+        // В тишине после слабого обращения допускаем треть шага до
+        // следующего порога. Сохраняем проверку соседнего выхода сети.
+        if self.guard == crate::WakeGuard::Distant && index < 5 {
+            threshold -= (threshold - self.thresholds[index + 1]).max(0.0) / 3.0;
+        }
         // Сравниваем именно соседние выходы сети (80 мс), а не несколько
         // копий last_prob на коротких порциях микрофона.
-        if let Some((before, peak, threshold)) = self.candidate.take() {
-            if self.guard.confirms(peak.max(p), before.max(p), threshold) {
+        if let Some((before, peak, previous_threshold)) = self.candidate.take() {
+            let required = threshold.max(previous_threshold);
+            if peak >= required && self.guard.confirms(peak.max(p), before.max(p), required) {
                 self.last_wake_prob = peak.max(p);
                 self.cooldown = 21;
                 return true;
             }
         }
-        let threshold = self.thresholds[self.guard.index((self.sensitivity)())];
         if p >= threshold {
             self.candidate = Some((previous, p, threshold));
         }
@@ -618,6 +625,24 @@ mod tests {
         extra_head.push(0);
         assert!(Oww::load(&feat, &head[..head.len() - 1], Box::new(|| 5)).is_err());
         assert!(Oww::load(&feat, &extra_head, Box::new(|| 5)).is_err());
+    }
+
+    #[test]
+    fn distant_guard_keeps_neighbor_check_and_yields_to_background() {
+        let mut model = Oww::load(include_bytes!("../../../models/oww.bin"),
+            include_bytes!("../../../models/wake_oww.bin"), Box::new(|| 5)).unwrap();
+        model.set_guard(crate::WakeGuard::Distant);
+        assert!(!model.detect(0.85));
+        assert!(!model.detect(0.79));
+        assert!(!model.detect(0.89));
+        model.set_guard(crate::WakeGuard::Background);
+        assert!(!model.detect(0.87));
+        assert!(!model.detect(0.01));
+        model.set_guard(crate::WakeGuard::Distant);
+        assert!(!model.detect(0.93));
+        assert!(!model.detect(0.01));
+        assert!(!model.detect(0.89));
+        assert!(model.detect(0.80));
     }
 
     #[test]

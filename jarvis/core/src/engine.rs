@@ -124,6 +124,9 @@ fn session_stuck_silent(
 pub(crate) struct WakeEvidence {
     voiced: usize,
     silence: usize,
+    // openWakeWord иногда даёт максимум спустя секунду после конца слова.
+    recent_voice: usize,
+    recent_loud: usize,
     cooldown: usize,
     // Шесть полусекундных интервалов. Не храним звук.
     history: [usize; 6],
@@ -145,6 +148,27 @@ impl WakeEvidence {
         } else {
             WakeGuard::Quiet
         }
+    }
+
+    pub(crate) fn guard_for_frame(&self, enabled: bool, distant: bool) -> WakeGuard {
+        let guard = self.guard(enabled);
+        if guard == WakeGuard::Quiet && distant && self.recent_voice > 0 && self.recent_loud == 0 {
+            WakeGuard::Distant
+        } else {
+            guard
+        }
+    }
+
+    pub(crate) fn accept_hit(&self, speech: bool, guard: WakeGuard, probability: f32) -> bool {
+        speech || (guard == WakeGuard::Distant && self.recent_voice > 0 && probability >= 0.84)
+    }
+
+    pub(crate) fn observe_frame(&mut self, idle: bool, heard: bool, frame: &[i16]) -> bool {
+        let speech = self.observe(idle, heard, frame.len());
+        if idle && frame.iter().any(|v| v.unsigned_abs() > 3200) {
+            self.recent_loud = RATE * 14 / 10;
+        }
+        speech
     }
 
     fn record(&mut self, heard: bool, mut samples: usize) {
@@ -174,8 +198,13 @@ impl WakeEvidence {
             return false;
         }
         self.record(heard, samples);
+        self.recent_voice = self.recent_voice.saturating_sub(samples);
+        self.recent_loud = self.recent_loud.saturating_sub(samples);
         if heard {
             self.voiced = self.voiced.saturating_add(samples);
+            if self.voiced >= RATE * 160 / 1000 {
+                self.recent_voice = RATE * 14 / 10;
+            }
             self.silence = 0;
         } else {
             self.silence = self.silence.saturating_add(samples);
@@ -204,6 +233,40 @@ fn background_guard_ignores_the_wake_word_and_recovers_after_tv_stops() {
     assert_eq!(ev.guard(true), WakeGuard::Background);
     ev.observe(false, false, 1);
     assert_eq!(ev.guard(true), WakeGuard::Quiet);
+}
+
+#[test]
+fn distant_wake_matches_delayed_scores_only_after_sustained_quiet_speech() {
+    let mut ev = WakeEvidence::default();
+    let frame = [120; 160];
+    for _ in 0..15 {
+        ev.observe_frame(true, true, &frame);
+    }
+    assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Quiet);
+    ev.observe_frame(true, true, &frame);
+    assert_eq!(ev.guard_for_frame(true, false), WakeGuard::Quiet);
+    assert_eq!(ev.guard_for_frame(false, true), WakeGuard::Off);
+    assert!(!ev.observe(true, false, RATE * 12 / 10));
+    let guard = ev.guard_for_frame(true, true);
+    assert_eq!(guard, WakeGuard::Distant);
+    assert!(ev.accept_hit(false, guard, 0.94));
+    assert!(!ev.accept_hit(false, guard, 0.7));
+    assert!(!ev.accept_hit(false, WakeGuard::Background, 0.99));
+    ev.observe(true, false, RATE / 4);
+    assert!(!ev.accept_hit(false, guard, 0.99));
+    assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Quiet);
+}
+
+#[test]
+fn tv_loud_input_and_playback_do_not_get_distant_wake_bonus() {
+    let mut ev = WakeEvidence::default();
+    ev.observe_frame(true, true, &[4000; RATE / 4]);
+    assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Quiet);
+    ev.observe(true, true, 3 * RATE);
+    assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Background);
+    ev.observe(false, false, 160);
+    assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Quiet);
+    assert!(!ev.accept_hit(false, WakeGuard::Distant, 1.0));
 }
 
 #[test]
@@ -1317,7 +1380,7 @@ impl Engine {
                     for frame in input.chunks(RATE / 50) {
                         let voiced = !muted_input && activity.observe(frame, busy, boost_db);
                         heard |= voiced;
-                        speech = wake_evidence.observe(idle, voiced, frame.len());
+                        speech = wake_evidence.observe_frame(idle, voiced, frame);
                     }
                     e.input_bg_bits.store(activity.background().to_bits(), Ordering::Relaxed);
                     if heard {
@@ -1351,12 +1414,19 @@ impl Engine {
                         batch.reset();
                     }
                     detector_active = enabled;
-                    det.set_guard(wake_evidence.guard(idle && e.store.wake_guard()));
+                    let guard = wake_evidence.guard_for_frame(
+                        idle && e.store.wake_guard(),
+                        e.store.far_field() && e.listener.is_default_phrase() && !muted_input,
+                    );
+                    det.set_guard(guard);
                     let hit = ready && enabled && det.feed(&raw);
                     // У живой сессии своя проверка перебивания. В простое отсеиваем эхо озвучки
                     // до обеих веток активации, включая сбор примеров для обучения.
-                    let idle_hit = hit && idle && speech;
+                    let idle_hit = hit && idle && !muted_input && wake_evidence.accept_hit(speech, guard, det.wake_prob());
                     let prob = det.last_prob();
+                    if idle && !muted_input {
+                        e.listener.observe_idle(&raw, heard, prob, hit, idle_hit);
+                    }
                     e.listener.last_prob.store(prob.to_bits(), Ordering::Relaxed);
                     if training_enabled {
                         let collect = e.store.train_mode() && e.listener.is_default_phrase();
