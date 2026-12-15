@@ -163,9 +163,13 @@ impl WakeEvidence {
         speech || (guard == WakeGuard::Distant && self.recent_voice > 0 && probability >= 0.84)
     }
 
-    pub(crate) fn observe_frame(&mut self, idle: bool, heard: bool, frame: &[i16]) -> bool {
+    pub(crate) fn observe_frame(&mut self, idle: bool, heard: bool, frame: &[i16], gain_db: i64) -> bool {
         let speech = self.observe(idle, heard, frame.len());
-        if idle && frame.iter().any(|v| v.unsigned_abs() > 3200) {
+        // Общее усиление применено до детектора. +6 дБ почти удваивает
+        // отсчёты и раньше выключало дальний режим на 1,4 с уже с первого слога.
+        // Компенсируем максимум 6 дБ, чтобы громкая речь оставалась громкой.
+        let loud_at = (3200.0 * 10f32.powf(gain_db.clamp(0, 6) as f32 / 20.0)) as u16;
+        if idle && frame.iter().any(|v| v.unsigned_abs() > loud_at) {
             self.recent_loud = RATE * 14 / 10;
         }
         speech
@@ -240,10 +244,10 @@ fn distant_wake_matches_delayed_scores_only_after_sustained_quiet_speech() {
     let mut ev = WakeEvidence::default();
     let frame = [120; 160];
     for _ in 0..15 {
-        ev.observe_frame(true, true, &frame);
+        ev.observe_frame(true, true, &frame, 0);
     }
     assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Quiet);
-    ev.observe_frame(true, true, &frame);
+    ev.observe_frame(true, true, &frame, 0);
     assert_eq!(ev.guard_for_frame(true, false), WakeGuard::Quiet);
     assert_eq!(ev.guard_for_frame(false, true), WakeGuard::Off);
     assert!(!ev.observe(true, false, RATE * 12 / 10));
@@ -258,9 +262,21 @@ fn distant_wake_matches_delayed_scores_only_after_sustained_quiet_speech() {
 }
 
 #[test]
+fn manual_gain_does_not_turn_distant_speech_into_nearby_speech() {
+    for (db, peak, expected) in [(0, 2500, WakeGuard::Distant), (6, 4988, WakeGuard::Distant),
+        (6, 9000, WakeGuard::Quiet), (30, 9000, WakeGuard::Quiet)]
+    {
+        let mut ev = WakeEvidence::default();
+        for _ in 0..20 { ev.observe_frame(true, true, &[peak; 160], db); }
+        assert_eq!(ev.guard_for_frame(true, true), expected);
+        assert_eq!(ev.guard_for_frame(true, false), WakeGuard::Quiet);
+    }
+}
+
+#[test]
 fn tv_loud_input_and_playback_do_not_get_distant_wake_bonus() {
     let mut ev = WakeEvidence::default();
-    ev.observe_frame(true, true, &[4000; RATE / 4]);
+    ev.observe_frame(true, true, &[4000; RATE / 4], 0);
     assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Quiet);
     ev.observe(true, true, 3 * RATE);
     assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Background);
@@ -1380,7 +1396,7 @@ impl Engine {
                     for frame in input.chunks(RATE / 50) {
                         let voiced = !muted_input && activity.observe(frame, busy, boost_db);
                         heard |= voiced;
-                        speech = wake_evidence.observe_frame(idle, voiced, frame);
+                        speech = wake_evidence.observe_frame(idle, voiced, frame, e.store.mic_gain_db());
                     }
                     e.input_bg_bits.store(activity.background().to_bits(), Ordering::Relaxed);
                     if heard {

@@ -107,7 +107,7 @@ pub fn check_file(data: &Path, wav: &Path, store: &Store) -> Result<(), String> 
         }
         jarvis_dsp::audio::gain_pcm(chunk, store.mic_gain_db());
         let heard = activity.observe(chunk, false, store.mic_boost_db());
-        let speech = evidence.observe_frame(true, heard, chunk);
+        let speech = evidence.observe_frame(true, heard, chunk, store.mic_gain_db());
         let guard = evidence.guard_for_frame(store.wake_guard(), store.far_field() && w.phrase == crate::wake_profiles::DEFAULT_PHRASE);
         w.det.set_guard(guard);
         if w.det.feed(chunk) && evidence.accept_hit(speech, guard, w.det.wake_prob()) {
