@@ -582,8 +582,9 @@ impl Oww {
         if self.guard == crate::WakeGuard::Distant {
             let half = self.half.score;
             let peak = p.max(half);
-            let support = p.min(half).max(half.min(previous_half));
             let confirmed = p >= threshold.max(0.90) && previous >= threshold * 0.8;
+            // Проверяем сильный пик по соседнему окну.
+            let support = p.min(half).max(half.min(previous_half));
             let shifted = peak >= threshold.max(0.96) && support >= threshold * 0.8;
             let both = p.min(half) >= threshold.max(0.84);
             if confirmed || shifted || both {
@@ -597,7 +598,13 @@ impl Oww {
         // копий last_prob на коротких порциях микрофона.
         if let Some((before, peak, previous_threshold)) = self.candidate.take() {
             let required = threshold.max(previous_threshold);
-            if peak >= required && self.guard.confirms(peak.max(p), before.max(p), required) {
+            // Между двумя основными оценками есть ещё одна со сдвигом
+            // на 40 мс. Она может подтвердить тихое слово и после пика.
+            let middle = self.half.score;
+            let supported = self.guard == crate::WakeGuard::Distant
+                && ((middle >= required && p >= required * 0.9)
+                    || (peak >= 0.96 && middle >= required * 0.8));
+            if peak >= required && (supported || self.guard.confirms(before, peak, p, required)) {
                 self.last_wake_prob = peak.max(p);
                 self.cooldown = 21;
                 return true;
@@ -762,6 +769,33 @@ mod tests {
         model.set_guard(crate::WakeGuard::Distant);
         model.half.score = 0.83;
         assert!(!model.detect_pair(0.86, 0.0));
+    }
+
+    #[test]
+    fn protected_modes_reject_spikes_and_conversation_fragments() {
+        for guard in [crate::WakeGuard::Quiet, crate::WakeGuard::Distant, crate::WakeGuard::Background] {
+            let mut model = test_jarvis();
+            model.set_guard(guard);
+            for score in [0.01, 0.999, 0.01] {
+                assert!(!model.detect(score));
+            }
+            assert_eq!(model.cooldown, 0);
+        }
+        let mut model = test_jarvis();
+        model.set_guard(crate::WakeGuard::Distant);
+        // Фрагменты синтетической речи с отражениями, без обращения.
+        for (main, half) in [(0.817, 0.407), (0.750, 0.731), (0.01, 0.01),
+            (0.577, 0.144), (0.946, 0.802), (0.663, 0.853), (0.024, 0.242),
+            (0.944, 0.821), (0.406, 0.930), (0.01, 0.01)]
+        {
+            let last = model.half.score;
+            model.half.score = half;
+            assert!(!model.detect_pair(main, last));
+        }
+        assert_eq!(model.cooldown, 0);
+        assert!(!model.detect_pair(0.79, 0.0));
+        model.half.score = 0.81;
+        assert!(model.detect_pair(0.72, 0.0));
     }
 
     #[test]

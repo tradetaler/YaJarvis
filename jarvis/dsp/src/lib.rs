@@ -21,13 +21,17 @@ impl WakeGuard {
         if self == Self::Background { i.saturating_sub(1) } else { i }
     }
 
-    fn confirms(self, peak: f32, neighbor: f32, threshold: f32) -> bool {
+    fn confirms(self, before: f32, peak: f32, after: f32, threshold: f32) -> bool {
+        let neighbor = before.max(after);
         match self {
             Self::Off => true,
-            // В тишине допускаем очень уверенное короткое слово. На фоне
-            // речи даже высокий одиночный пик требует второго совпадения.
-            Self::Quiet | Self::Distant => neighbor >= threshold * 0.8 || peak >= 0.99,
-            Self::Background => neighbor >= threshold * 0.9,
+            // Даже в тишине одиночный выброс не подтверждает слово.
+            Self::Quiet => neighbor >= threshold * 0.8,
+            // Рост к пику подтверждает начало слова. Если сеть дала
+            // резкий всплеск, слабого хвоста недостаточно для активации.
+            Self::Distant => before >= threshold * 0.8 || after >= threshold
+                || (peak >= 0.84 && after >= threshold * 0.9),
+            Self::Background => neighbor >= threshold * 0.95,
         }
     }
 }

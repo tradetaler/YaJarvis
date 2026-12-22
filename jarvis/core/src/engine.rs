@@ -160,7 +160,19 @@ impl WakeEvidence {
     }
 
     pub(crate) fn accept_hit(&self, speech: bool, guard: WakeGuard, probability: f32) -> bool {
-        speech || (guard == WakeGuard::Distant && self.recent_voice > 0 && probability >= 0.84)
+        if guard == WakeGuard::Off {
+            return speech;
+        }
+        // Короткого щелчка и затухающего хвоста фоновой речи недостаточно.
+        // Для тихого обращения сохраняем ожидание запоздалой оценки сети.
+        if self.recent_voice == 0 {
+            return false;
+        }
+        match guard {
+            WakeGuard::Distant => speech || probability >= 0.84,
+            WakeGuard::Background => speech && self.silence <= RATE / 5,
+            _ => speech,
+        }
     }
 
     pub(crate) fn observe_frame(&mut self, idle: bool, heard: bool, frame: &[i16], gain_db: i64) -> bool {
@@ -259,6 +271,20 @@ fn distant_wake_matches_delayed_scores_only_after_sustained_quiet_speech() {
     ev.observe(true, false, RATE / 4);
     assert!(!ev.accept_hit(false, guard, 0.99));
     assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Quiet);
+}
+
+#[test]
+fn guarded_wake_ignores_short_noise_and_expired_tv_speech() {
+    let mut ev = WakeEvidence::default();
+    let speech = ev.observe(true, true, RATE / 10);
+    assert!(ev.accept_hit(speech, WakeGuard::Off, 1.0));
+    assert!(!ev.accept_hit(speech, WakeGuard::Quiet, 1.0));
+    let speech = ev.observe(true, true, RATE * 3);
+    assert_eq!(ev.guard(true), WakeGuard::Background);
+    assert!(ev.accept_hit(speech, ev.guard(true), 0.99));
+    let speech = ev.observe(true, false, RATE / 4);
+    assert!(speech);
+    assert!(!ev.accept_hit(speech, ev.guard(true), 0.99));
 }
 
 #[test]
