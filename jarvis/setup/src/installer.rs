@@ -1726,14 +1726,14 @@ if [ -e /etc/init.d/S97quasar ]; then
     init=/etc/init.d/S96jarvisd
 fi
 manual=0
-if [ ! -f "$init" ]; then
+if [ ! -f "$init" ] || [ ! -x "$init" ]; then
     if mount -o remount,rw /; then
         tmp=$(dirname "$init")/.jarvisd-init.$$
         if [ -d "$init" ] || ! (cp "$s/S98jarvisd" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$init"); then
             rm -f "$tmp" || true
             manual=1
         fi
-        if [ "$init" = /etc/init.d/S96jarvisd ] && [ -f /etc/init.d/S98jarvisd ]; then
+        if [ "$manual" = 0 ] && [ "$init" = /etc/init.d/S96jarvisd ] && [ -f /etc/init.d/S98jarvisd ]; then
             rm -f /etc/init.d/S98jarvisd || true
         fi
         mount -o remount,ro /
@@ -1873,6 +1873,13 @@ mod mic_and_script_tests {
             {"path":"/system/vendor/quasar/maind","arg":["--cucumber-test"]}
         ]}"#;
         assert_eq!(detect_compat_problems("aarch64", "arm64", "arm64", "ready", bad_profile).len(), 1);
+    }
+
+    #[test]
+    fn repair_missing_or_non_executable_init_before_removing_fallback() {
+        let script = install_script("/tmp/s", "arm64", &"a".repeat(64), "0.10.70", false).unwrap();
+        assert!(script.contains(r#"if [ ! -f "$init" ] || [ ! -x "$init" ]; then"#));
+        assert!(script.contains(r#"if [ "$manual" = 0 ] && [ "$init" = /etc/init.d/S96jarvisd ]"#));
     }
 
     #[test]

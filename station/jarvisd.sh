@@ -182,7 +182,14 @@ status)
     [ -s "$RUN/port" ] && echo "панель: порт $(cat "$RUN/port" 2>/dev/null)"
     echo "no-alice: $([ -f "$NO_ALICE" ] && echo вкл || echo выкл) (jarvis-vqe: $(running "$VQE_PID" && echo работает || echo остановлен))"
     echo "микрофон: $(mic_state)"
-    echo "автозапуск: $([ -f "$D/disabled" ] && echo выключен || echo включён)"
+    if [ -f "$D/disabled" ]; then
+        echo "автозапуск: выключен"
+    elif { [ -f /etc/init.d/S96jarvisd ] && [ -x /etc/init.d/S96jarvisd ]; } ||
+         { [ -f "$INIT" ] && [ -x "$INIT" ]; }; then
+        echo "автозапуск: включён"
+    else
+        echo "автозапуск: нет исполняемого скрипта YaJarvis в /etc/init.d"
+    fi
     ;;
 uninstall)
     stop
