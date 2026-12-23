@@ -204,18 +204,28 @@ impl Mic {
     fn serve(&self, store: &crate::settings::Store) -> std::io::Result<()> {
         loop {
             let mut far = FarField::default();
+            let mut packets = MicPackets::default();
             receive_pcm(
                 &self.path,
-                |mut pcm| {
-                    if store.far_field() && !self.is_muted() {
-                        if self.button_check.load(Ordering::Acquire) != 0 {
-                            far = FarField::default();
-                        }
-                        far.process(&mut pcm, store.mic_gain_db());
-                    } else {
+                |pcm| {
+                    let muted = self.is_muted();
+                    let now = Instant::now();
+                    if muted || self.button_check.load(Ordering::Acquire) != 0 || packets.stale(now) {
+                        packets = MicPackets::default();
                         far = FarField::default();
                     }
-                    self.publish(pcm);
+                    if muted {
+                        self.publish(vec![0; pcm.len()]);
+                        return;
+                    }
+                    packets.push(pcm, now, |mut frame| {
+                        if store.far_field() {
+                            far.process(&mut frame, store.mic_gain_db());
+                        } else {
+                            far = FarField::default();
+                        }
+                        self.publish(frame);
+                    });
                 },
                 || self.take_rebind(now_ms()),
             )?;
@@ -226,6 +236,45 @@ impl Mic {
     #[cfg(not(unix))]
     fn serve(&self, _store: &crate::settings::Store) -> std::io::Result<()> {
         Err(std::io::Error::other("микрофон есть только на колонке"))
+    }
+}
+
+// VQE Станции 2 отдаёт 512 отсчётов. После трёх датаграмм по 160
+// остаётся 32. VAD игнорирует такие фрагменты, поэтому собираем
+// непрерывные кадры по 10 мс перед усилением и анализом речи.
+#[cfg(any(unix, test))]
+#[derive(Default)]
+struct MicPackets {
+    tail: Vec<i16>,
+    last: Option<Instant>,
+}
+
+#[cfg(any(unix, test))]
+impl MicPackets {
+    const FRAME: usize = MIC_RATE as usize / 100;
+
+    fn stale(&self, now: Instant) -> bool {
+        self.last.is_some_and(|last| now.duration_since(last) > Duration::from_millis(100))
+    }
+
+    fn push(&mut self, pcm: Vec<i16>, now: Instant, mut send: impl FnMut(Vec<i16>)) {
+        self.last = Some(now);
+        if self.tail.is_empty() && pcm.len() == Self::FRAME {
+            send(pcm);
+            return;
+        }
+        let mut input = pcm.as_slice();
+        while !input.is_empty() {
+            if self.tail.is_empty() {
+                self.tail.reserve(Self::FRAME);
+            }
+            let count = input.len().min(Self::FRAME - self.tail.len());
+            self.tail.extend_from_slice(&input[..count]);
+            input = &input[count..];
+            if self.tail.len() == Self::FRAME {
+                send(std::mem::take(&mut self.tail));
+            }
+        }
     }
 }
 
@@ -859,6 +908,26 @@ mod tests {
         assert_eq!(&*fast.try_recv().unwrap(), &[42]);
         assert_eq!(&*fast.try_recv().unwrap(), &[0]);
         assert_eq!(mic.stats(), "muted=true frames=2 nonzero=1 subscriber_drops=1");
+    }
+
+    #[test]
+    fn station2_vqe_tail_survives_packet_boundaries() {
+        let signal: Vec<i16> = (0..5 * 512).collect();
+        let now = std::time::Instant::now();
+        let mut packets = super::MicPackets::default();
+        let mut output = Vec::new();
+        for block in signal.chunks(512) {
+            for packet in block.chunks(160) {
+                packets.push(packet.to_vec(), now, |frame| {
+                    assert_eq!(frame.len(), 160);
+                    output.extend(frame);
+                });
+            }
+        }
+        assert_eq!(output, signal);
+        assert!(packets.tail.is_empty());
+        assert!(!packets.stale(now + std::time::Duration::from_millis(32)));
+        assert!(packets.stale(now + std::time::Duration::from_millis(200)));
     }
 
     #[test]

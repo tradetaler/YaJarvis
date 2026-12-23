@@ -50,6 +50,7 @@ struct St {
     aborted: bool,   // «Стоп» или «Алиса», пока разговор ещё не открыт
     ring: VecDeque<i16>,  // последние ~3 с микрофона: само слово и начало фразы
     last_wake: Option<Instant>,
+    alice_spotted: Option<Instant>,
     last_loud: Option<Instant>,
     pending_wake: bool,
     echo: EchoWindow,
@@ -323,6 +324,20 @@ fn idle_wake_filters_clicks_playback_tail_and_stale_speech() {
     assert!(evidence.observe(true, true, 2 * frame));
     assert!(evidence.observe(true, false, RATE / 4));
     assert!(!evidence.observe(true, false, RATE / 3));
+}
+
+// Штатный споттер может опередить openWakeWord на той же фразе.
+// Перекрываем время отложенного распознавания, включая хвост слова.
+fn yielding_to_alice(spotted: Option<Instant>, now: Instant) -> bool {
+    spotted.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(1800))
+}
+
+#[test]
+fn alice_gets_priority_even_when_jarvis_was_idle() {
+    let now = Instant::now();
+    assert!(!yielding_to_alice(None, now));
+    assert!(yielding_to_alice(Some(now), now + Duration::from_millis(1400)));
+    assert!(!yielding_to_alice(Some(now), now + Duration::from_secs(2)));
 }
 
 fn accept_idle_wake(saying: bool, playing: bool) -> bool {
@@ -1386,7 +1401,7 @@ impl Engine {
                         wake_evidence = WakeEvidence::default();
                         batch.reset();
                     }
-                    let (live, busy, muted_input, input) = {
+                    let (live, busy, muted_input, input, alice_active) = {
                         let mut st = e.st.lock().unwrap();
                         if e.mic.is_muted() { continue; }
                         if st.ring.capacity() < 3 * RATE + RATE / 25 {
@@ -1410,10 +1425,11 @@ impl Engine {
                         }
                         // Эхо своего голоса уже вычел Yandex VQE: его опорный сигнал — петля с выхода
                         // на динамик (hw:0,0), куда идёт и наш aplay. Микрофон приходит уже чистым.
-                        (st.live.clone(), st.busy, st.echo.muted(Instant::now()), raw.clone())
+                        let now = Instant::now();
+                        (st.live.clone(), st.busy, st.echo.muted(now), raw.clone(), yielding_to_alice(st.alice_spotted, now))
                     };
                     let boost_db = e.store.mic_boost_db();
-                    let enabled = !e.mic.is_muted() && e.store.wake_enabled() && !e.recording_word.load(Ordering::Acquire);
+                    let enabled = !alice_active && !e.mic.is_muted() && e.store.wake_enabled() && !e.recording_word.load(Ordering::Acquire);
                     let ready = e.listener.ready.load(Ordering::Relaxed);
                     let idle = ready && enabled && !busy && live.is_none()
                         && accept_idle_wake(e.saying.load(Ordering::Relaxed), e.player.playing());
@@ -1577,6 +1593,8 @@ impl Engine {
                     }
                     if idle_hit {
                         let p = det.wake_prob();
+                        let kws = det.confirmation_score().map(|s| format!("{s:.3}")).unwrap_or_else(|| "off".into());
+                        log::info!("wake_15s: {} guard={guard:?} kws={kws}", e.listener.recent_stats());
                         det.reset(); // хвост этого же слова не должен сработать ещё раз
                         e.trigger("слово", p);
                     }
@@ -1816,6 +1834,9 @@ impl Engine {
         if self.dismiss_timer(source) { return; }
         let (clip, wake_at) = {
             let mut st = self.st.lock().unwrap();
+            if source == "слово" && yielding_to_alice(st.alice_spotted, Instant::now()) {
+                return;
+            }
             if self.mic.is_muted() || st.busy || st.last_wake.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
                 return;
             }
@@ -4075,9 +4096,12 @@ impl Engine {
         alice::follow_logs(vec![
             (alice::MAIND_LOG, Box::new(move |line| {
                 let Some(e) = w1.upgrade() else { return };
-                if line.contains("onPhraseSpotted") && line.contains("alice_capability") && e.talking() {
-                    e.end_chat("позвали Алису");
-                    let _ = e.rt.block_on(e.music.call(&e.host, "stop", serde_json::Value::Null));
+                if line.contains("onPhraseSpotted") && line.contains("alice_capability") {
+                    e.st.lock().unwrap().alice_spotted = Some(Instant::now());
+                    if e.talking() {
+                        e.end_chat("позвали Алису");
+                        let _ = e.rt.block_on(e.music.call(&e.host, "stop", serde_json::Value::Null));
+                    }
                 }
                 if line.contains("Toggle play/pause") {
                     e.rt.block_on(e.music.pause_button(&e.host));

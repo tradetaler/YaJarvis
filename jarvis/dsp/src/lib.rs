@@ -45,6 +45,10 @@ pub trait Wake: Send {
     fn reset(&mut self);
     /// Последняя вероятность (для панели и журнала).
     fn last_prob(&self) -> f32;
+    /// Независимая оценка KWS при дополнительной проверке штатного слова.
+    fn confirmation_score(&self) -> Option<f32> {
+        None
+    }
     /// Вероятность в момент срабатывания.
     fn wake_prob(&self) -> f32 {
         self.last_prob()

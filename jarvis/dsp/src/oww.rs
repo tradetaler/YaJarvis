@@ -5,7 +5,7 @@
 //! Сеть отпечатков считается потоково: свёртки по времени без отступов, шаг по времени ровно 8 кадров,
 //! поэтому каждые 80 мс досчитываются только новые строки каждого слоя.
 
-use crate::{Bin, dot, gemm2, gemm4, gemv};
+use crate::{Bin, Wake, WakeGuard, dot, gemm2, gemm4, gemv, kws::Kws};
 
 const STEP: usize = 1280; // 80 мс
 const CTX: usize = 480;
@@ -206,7 +206,66 @@ fn push_embedding(ring: &mut Vec<Vec<f32>>, seq: usize, embedding: &[f32]) {
     }
 }
 
+// Второй классификатор получает те же 10 мс звука. Усиление действует
+// только на его вход. openWakeWord нередко достигает максимума
+// на 1,1 с позже KWS. Храним 1,28 с оценок без копии записи.
+const CONFIRMATION_FRAMES: usize = 128;
+
+struct Confirmation {
+    kws: Kws,
+    envelope: f32,
+    scores: [f32; CONFIRMATION_FRAMES],
+    peaks: [u16; CONFIRMATION_FRAMES],
+    cursor: usize,
+}
+
+impl Confirmation {
+    fn reset(&mut self) {
+        self.kws.reset();
+        self.scores.fill(0.0);
+        self.peaks.fill(0);
+        self.envelope = 0.0;
+        self.cursor = 0;
+    }
+
+    fn observe(&mut self, pcm: &[i16]) {
+        let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0) as f32;
+        self.envelope = (self.envelope * 0.97).max(peak).max(180.0);
+        let gain = (12000.0 / self.envelope).clamp(1.0, 8.0);
+        let mut scaled = [0; HOP];
+        for (dst, &x) in scaled.iter_mut().zip(pcm) {
+            *dst = (x as f32 * gain) as i16;
+        }
+        self.kws.feed(&scaled[..pcm.len()]);
+        self.scores[self.cursor] = self.kws.last_prob();
+        self.peaks[self.cursor] = peak as u16;
+        self.cursor = (self.cursor + 1) % self.scores.len();
+    }
+
+    fn score(&self) -> f32 {
+        self.scores.iter().copied().fold(0.0, f32::max)
+    }
+
+    fn corroborates(&self, guard: WakeGuard, score: f32) -> bool {
+        match guard {
+            WakeGuard::Off => true,
+            WakeGuard::Background => score >= 0.60,
+            WakeGuard::Quiet => score >= 0.55,
+            WakeGuard::Distant => {
+                // На слабом сигнале KWS часто опережает openWakeWord
+                // примерно на секунду. Совпадение на том же всплеске
+                // и громкую речь по этому правилу не пропускаем.
+                score >= 0.55 || (score >= 0.35
+                    && self.peaks.iter().all(|&p| p <= 1500)
+                    && self.scores.iter().cycle().skip(self.cursor)
+                        .take(CONFIRMATION_FRAMES - 80).any(|&p| p >= 0.35))
+            }
+        }
+    }
+}
+
 pub struct Oww {
+    confirmation: Option<Box<Confirmation>>,
     window: Vec<f32>,
     mel_sparse: Vec<(usize, Vec<f32>)>, // разрежённые полосы мел-фильтра [m] -> (start_bin, weights)
     floor: f64,
@@ -240,6 +299,15 @@ pub struct Oww {
 }
 
 impl Oww {
+    /// Только для штатного слова «Джарвис». У обученных слов другой классификатор.
+    pub fn enable_confirmation(&mut self, kws: Kws) {
+        self.confirmation = Some(Box::new(Confirmation {
+            kws, envelope: 0.0, cursor: 0,
+            scores: [0.0; CONFIRMATION_FRAMES],
+            peaks: [0; CONFIRMATION_FRAMES],
+        }));
+    }
+
     /// feat: oww.bin (мел и сеть отпечатков), head: wake_oww.bin (наша сеть «Джарвис»).
     pub fn load(feat: &[u8], head: &[u8], sensitivity: Box<dyn Fn() -> i64 + Send>) -> Result<Oww, String> {
         let feat_compact = match feat.get(..4) {
@@ -404,6 +472,7 @@ impl Oww {
             b3,
             thresholds,
             guard: crate::WakeGuard::Off,
+            confirmation: None,
             sensitivity,
             buf: vec![0.0; CTX],
             dropped: 0,
@@ -577,6 +646,13 @@ impl Oww {
         if self.guard == crate::WakeGuard::Distant && index < 5 {
             threshold -= (threshold - self.thresholds[index + 1]).max(0.0) / 3.0;
         }
+        let (second, accepted) = match &self.confirmation {
+            Some(c) => {
+                let score = c.score();
+                (score, c.corroborates(self.guard, score))
+            }
+            None => (0.0, true),
+        };
         // Сильное совпадение в двух окнах уже подтверждено. Можно
         // откликнуться сразу, не дожидаясь следующего блока в 80 мс.
         if self.guard == crate::WakeGuard::Distant {
@@ -587,9 +663,15 @@ impl Oww {
             let support = p.min(half).max(half.min(previous_half));
             let shifted = peak >= threshold.max(0.96) && support >= threshold * 0.8;
             let both = p.min(half) >= threshold.max(0.84);
-            if confirmed || shifted || both {
+            let primary = if confirmed { p.max(previous) } else { peak };
+            // При тихом обращении два разных распознавателя могут
+            // подтвердить слово даже при слабом максимуме openWakeWord.
+            let agreement = index >= 5
+                && ((second >= 0.85 && peak >= 0.30 && support >= 0.10)
+                    || (second >= 0.75 && peak >= 0.50 && support >= 0.25));
+            if agreement || ((confirmed || shifted || both) && accepted) {
                 self.candidate = None;
-                self.last_wake_prob = if confirmed { p.max(previous) } else { peak };
+                self.last_wake_prob = if agreement { primary.max(second) } else { primary };
                 self.cooldown = 21;
                 return true;
             }
@@ -604,7 +686,9 @@ impl Oww {
             let supported = self.guard == crate::WakeGuard::Distant
                 && ((middle >= required && p >= required * 0.9)
                     || (peak >= 0.96 && middle >= required * 0.8));
-            if peak >= required && (supported || self.guard.confirms(before, peak, p, required)) {
+            if peak >= required && accepted
+                && (supported || self.guard.confirms(before, peak, p, required))
+            {
                 self.last_wake_prob = peak.max(p);
                 self.cooldown = 21;
                 return true;
@@ -619,17 +703,28 @@ impl Oww {
 
 impl crate::Wake for Oww {
     fn set_guard(&mut self, guard: crate::WakeGuard) {
+        if guard == WakeGuard::Off && self.guard != guard
+            && let Some(c) = &mut self.confirmation
+        {
+            c.reset();
+        }
         self.guard = guard;
     }
 
     fn feed(&mut self, pcm: &[i16]) -> bool {
         let mut hit = false;
-        self.stream(pcm, |model, _| hit |= model.head_current());
+        for chunk in pcm.chunks(HOP) {
+            if self.guard != WakeGuard::Off && let Some(c) = &mut self.confirmation {
+                c.observe(chunk);
+            }
+            self.stream(chunk, |model, _| hit |= model.head_current());
+        }
         hit
     }
 
     fn reset(&mut self) {
         // сеть потоковая: сброс контекста давал ~2,5 с «глухоты»; подавляем лишь повторный оклик
+        if let Some(c) = &mut self.confirmation { c.reset(); }
         self.cooldown = 12;
         self.half.score = 0.0;
         self.candidate = None;
@@ -638,6 +733,13 @@ impl crate::Wake for Oww {
 
     fn last_prob(&self) -> f32 {
         self.last_prob.max(self.half.score)
+    }
+
+    fn confirmation_score(&self) -> Option<f32> {
+        if self.guard == WakeGuard::Off {
+            return None;
+        }
+        self.confirmation.as_ref().map(|c| c.score())
     }
 
     fn wake_prob(&self) -> f32 {
@@ -769,6 +871,82 @@ mod tests {
         model.set_guard(crate::WakeGuard::Distant);
         model.half.score = 0.83;
         assert!(!model.detect_pair(0.86, 0.0));
+    }
+
+    fn with_confirmation() -> Oww {
+        let mut model = test_jarvis();
+        let data = include_bytes!("../../../models/wake.bin");
+        model.enable_confirmation(Kws::load(data, Box::new(|| 6)).unwrap());
+        model
+    }
+
+    #[test]
+    fn one_model_cannot_wake_even_at_full_confidence() {
+        for guard in [WakeGuard::Quiet, WakeGuard::Background, WakeGuard::Distant] {
+            let mut model = with_confirmation();
+            model.set_guard(guard);
+            model.half.score = 1.0;
+            assert!(!model.detect(1.0));
+            assert!(!model.detect(1.0));
+            assert_eq!(model.cooldown, 0);
+            model.confirmation.as_mut().unwrap().scores[0] = 0.95;
+            assert!(model.detect(0.99));
+        }
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Distant);
+        model.confirmation.as_mut().unwrap().scores[0] = 1.0;
+        assert!(!model.detect(0.05));
+        assert!(!model.detect(0.05));
+    }
+
+    #[test]
+    fn agreement_rescues_soft_call_but_never_relaxes_tv_guard() {
+        for guard in [WakeGuard::Distant, WakeGuard::Background, WakeGuard::Quiet] {
+            let mut model = with_confirmation();
+            model.set_guard(guard);
+            model.half.score = 0.35;
+            model.confirmation.as_mut().unwrap().scores[0] = 0.95;
+            assert_eq!(model.detect(0.52), guard == WakeGuard::Distant);
+        }
+    }
+
+    #[test]
+    fn confirmation_expires_and_cannot_cross_playback_or_reset() {
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Distant);
+        let c = model.confirmation.as_mut().unwrap();
+        c.scores[0] = 1.0;
+        c.cursor = 1;
+        for _ in 1..CONFIRMATION_FRAMES {
+            c.observe(&[0; HOP]);
+        }
+        assert_eq!(c.score(), 1.0);
+        c.observe(&[0; HOP]);
+        assert!(c.score() < 1.0);
+        assert!(model.confirmation_score().is_some());
+        model.set_guard(WakeGuard::Off);
+        assert!(model.confirmation_score().is_none());
+        assert_eq!(model.confirmation.as_ref().unwrap().score(), 0.0);
+        assert!(!model.detect(0.99));
+        assert!(model.detect(0.99));
+        model.confirmation.as_mut().unwrap().scores[0] = 1.0;
+        model.reset();
+        assert_eq!(model.confirmation.unwrap().score(), 0.0);
+    }
+
+    #[test]
+    fn weaker_confirmation_requires_a_delayed_quiet_call() {
+        let mut model = with_confirmation();
+        let c = model.confirmation.as_mut().unwrap();
+        c.scores[0] = 0.4;
+        c.cursor = 1;
+        assert!(!c.corroborates(WakeGuard::Distant, c.score()));
+        c.cursor = 101;
+        assert!(c.corroborates(WakeGuard::Distant, c.score()));
+        assert!(!c.corroborates(WakeGuard::Background, c.score()));
+        assert!(!c.corroborates(WakeGuard::Quiet, c.score()));
+        c.peaks[12] = 5000;
+        assert!(!c.corroborates(WakeGuard::Distant, c.score()));
     }
 
     #[test]
