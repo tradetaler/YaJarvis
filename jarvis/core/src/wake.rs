@@ -52,7 +52,17 @@ fn load(data: &Path, store: &Store, training: bool) -> Loaded {
     if !data.join("disable-oww").exists() {
         if let (Ok(feat), Ok(head)) = (std::fs::read(data.join("oww.bin")), std::fs::read(data.join("wake_oww.bin"))) {
             match Oww::load(&feat, &head, sens(store)) {
-                Ok(m) => {
+                Ok(mut m) => {
+                    match std::fs::read(data.join("wake.bin"))
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| Kws::load(&bytes, sens(store)))
+                    {
+                        Ok(kws) => {
+                            m.enable_confirmation(kws);
+                            log::info!("слово активации: доступна дополнительная проверка KWS");
+                        }
+                        Err(err) => log::warn!("слово активации: дополнительная проверка KWS недоступна: {err}"),
+                    }
                     log::info!("слово активации: модель openWakeWord загружена ({} КБ)", (feat.len() + head.len()) / 1024);
                     return Loaded { det: Box::new(m), ready: true, phrase: DEFAULT_PHRASE.into(), custom: false };
                 }
