@@ -41,6 +41,8 @@ pub trait Wake: Send {
     fn set_guard(&mut self, _guard: WakeGuard) {}
     /// true — только что прозвучало «Джарвис».
     fn feed(&mut self, pcm: &[i16]) -> bool;
+    /// Внешний фильтр отклонил срабатывание. Повторный оклик разрешён сразу.
+    fn reject_hit(&mut self) {}
     /// После разговора: не слушать хвост своей же речи.
     fn reset(&mut self);
     /// Последняя вероятность (для панели и журнала).

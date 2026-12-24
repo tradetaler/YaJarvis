@@ -161,18 +161,13 @@ impl WakeEvidence {
     }
 
     pub(crate) fn accept_hit(&self, speech: bool, guard: WakeGuard, probability: f32) -> bool {
-        if guard == WakeGuard::Off {
-            return speech;
-        }
-        // Короткого щелчка и затухающего хвоста фоновой речи недостаточно.
-        // Для тихого обращения сохраняем ожидание запоздалой оценки сети.
-        if self.recent_voice == 0 {
-            return false;
-        }
+        // Основная сеть может закончить слово после паузы и вблизи, и
+        // издалека. Во время фоновой речи не принимаем запоздалый пик.
         match guard {
-            WakeGuard::Distant => speech || probability >= 0.84,
+            WakeGuard::Off => speech,
+            _ if self.recent_voice == 0 => false,
+            WakeGuard::Distant | WakeGuard::Quiet => speech || probability >= 0.84,
             WakeGuard::Background => speech && self.silence <= RATE / 5,
-            _ => speech,
         }
     }
 
@@ -272,6 +267,20 @@ fn distant_wake_matches_delayed_scores_only_after_sustained_quiet_speech() {
     ev.observe(true, false, RATE / 4);
     assert!(!ev.accept_hit(false, guard, 0.99));
     assert_eq!(ev.guard_for_frame(true, true), WakeGuard::Quiet);
+}
+
+#[test]
+fn nearby_word_can_finish_after_vad_without_accepting_stale_speech() {
+    let mut ev = WakeEvidence::default();
+    ev.observe_frame(true, true, &[9000; RATE / 4], 6);
+    let speech = ev.observe(true, false, RATE);
+    let guard = ev.guard_for_frame(true, true);
+    assert_eq!(guard, WakeGuard::Quiet);
+    assert!(!speech);
+    assert!(ev.accept_hit(speech, guard, 0.99));
+    assert!(!ev.accept_hit(speech, guard, 0.5));
+    ev.observe(true, false, RATE / 2);
+    assert!(!ev.accept_hit(false, guard, 0.99));
 }
 
 #[test]
@@ -1378,6 +1387,8 @@ impl Engine {
                 let mut gate = BargeGate::default();
                 let mut detector_active = false;
                 let mut wake_evidence = WakeEvidence::default();
+                let mut first_report = true;
+                let mut next_report = Instant::now() + Duration::from_secs(15);
                 for raw in rx {
                     if e.mic.is_muted() {
                         if detector_active {
@@ -1481,9 +1492,21 @@ impl Engine {
                     // У живой сессии своя проверка перебивания. В простое отсеиваем эхо озвучки
                     // до обеих веток активации, включая сбор примеров для обучения.
                     let idle_hit = hit && idle && !muted_input && wake_evidence.accept_hit(speech, guard, det.wake_prob());
+                    if hit && live.is_none() && !idle_hit {
+                        det.reject_hit();
+                    }
                     let prob = det.last_prob();
                     if idle && !muted_input {
                         e.listener.observe_idle(&raw, heard, prob, hit, idle_hit);
+                        // Общая диагностика для обычного режима и обучения.
+                        // Без аудио и текста. Пороговые события ограничены по частоте.
+                        if idle_hit || ((first_report || prob >= 0.18) && Instant::now() >= next_report) {
+                            let kws = det.confirmation_score().map(|s| format!("{s:.3}")).unwrap_or_else(|| "off".into());
+                            let label = if idle_hit { "wake_15s" } else { "wake_sample" };
+                            log::info!("{label}: {} guard={guard:?} kws={kws}", e.listener.recent_stats());
+                            first_report = false;
+                            next_report = Instant::now() + Duration::from_secs(30);
+                        }
                     }
                     e.listener.last_prob.store(prob.to_bits(), Ordering::Relaxed);
                     if training_enabled {
@@ -1593,8 +1616,6 @@ impl Engine {
                     }
                     if idle_hit {
                         let p = det.wake_prob();
-                        let kws = det.confirmation_score().map(|s| format!("{s:.3}")).unwrap_or_else(|| "off".into());
-                        log::info!("wake_15s: {} guard={guard:?} kws={kws}", e.listener.recent_stats());
                         det.reset(); // хвост этого же слова не должен сработать ещё раз
                         e.trigger("слово", p);
                     }

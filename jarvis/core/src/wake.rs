@@ -120,8 +120,12 @@ pub fn check_file(data: &Path, wav: &Path, store: &Store) -> Result<(), String> 
         let speech = evidence.observe_frame(true, heard, chunk, store.mic_gain_db());
         let guard = evidence.guard_for_frame(store.wake_guard(), store.far_field() && w.phrase == crate::wake_profiles::DEFAULT_PHRASE);
         w.det.set_guard(guard);
-        if w.det.feed(chunk) && evidence.accept_hit(speech, guard, w.det.wake_prob()) {
-            hits.push(format!("{:.2} с ({:.2})", i.saturating_sub(300) as f64 * 0.01, w.det.wake_prob()));
+        if w.det.feed(chunk) {
+            if evidence.accept_hit(speech, guard, w.det.wake_prob()) {
+                hits.push(format!("{:.2} с ({:.2})", i.saturating_sub(300) as f64 * 0.01, w.det.wake_prob()));
+            } else {
+                w.det.reject_hit();
+            }
         }
         peak = peak.max(w.det.last_prob());
     }
@@ -177,6 +181,11 @@ impl Listener {
     pub fn new(data: &Path, store: &Store, training: bool) -> (std::sync::Arc<Listener>, Box<dyn Wake>) {
         let w = load(data, store, training);
         let default_phrase = w.phrase == crate::wake_profiles::DEFAULT_PHRASE;
+        store.with(|s| log::info!(
+            "wake_config: ready={} custom={} enabled={} sensitivity={} guard={} far={} gain_db={} boost_db={} check={} interrupt={} barge={} reply={}",
+            w.ready, w.custom, s.wake_enabled, s.wake_sensitivity, s.wake_guard, s.far_field,
+            s.mic_gain_db, s.mic_boost_db, s.wake_check, s.wake_interrupt, s.voice_barge_in, s.wake_reply_enabled
+        ));
         let me = std::sync::Arc::new(Listener {
             ready: w.ready.into(),
             stats: Default::default(),
