@@ -215,7 +215,6 @@ struct Confirmation {
     kws: Kws,
     envelope: f32,
     scores: [f32; CONFIRMATION_FRAMES],
-    peaks: [u16; CONFIRMATION_FRAMES],
     cursor: usize,
 }
 
@@ -223,7 +222,6 @@ impl Confirmation {
     fn reset(&mut self) {
         self.kws.reset();
         self.scores.fill(0.0);
-        self.peaks.fill(0);
         self.envelope = 0.0;
         self.cursor = 0;
     }
@@ -238,30 +236,23 @@ impl Confirmation {
         }
         self.kws.feed(&scaled[..pcm.len()]);
         self.scores[self.cursor] = self.kws.last_prob();
-        self.peaks[self.cursor] = peak as u16;
         self.cursor = (self.cursor + 1) % self.scores.len();
     }
 
     fn score(&self) -> f32 {
         self.scores.iter().copied().fold(0.0, f32::max)
     }
+}
 
-    fn corroborates(&self, guard: WakeGuard, score: f32) -> bool {
-        match guard {
-            WakeGuard::Off => true,
-            WakeGuard::Background => score >= 0.60,
-            WakeGuard::Quiet => score >= 0.55,
-            WakeGuard::Distant => {
-                // На слабом сигнале KWS часто опережает openWakeWord
-                // примерно на секунду. Совпадение на том же всплеске
-                // и громкую речь по этому правилу не пропускаем.
-                score >= 0.55 || (score >= 0.35
-                    && self.peaks.iter().all(|&p| p <= 1500)
-                    && self.scores.iter().cycle().skip(self.cursor)
-                        .take(CONFIRMATION_FRAMES - 80).any(|&p| p >= 0.35))
-            }
-        }
-    }
+#[derive(Clone, Copy)]
+struct Scores {
+    main: f32,
+    shifted: f32,
+}
+
+impl Scores {
+    fn peak(self) -> f32 { self.main.max(self.shifted) }
+    fn floor(self) -> f32 { self.main.min(self.shifted) }
 }
 
 pub struct Oww {
@@ -304,7 +295,6 @@ impl Oww {
         self.confirmation = Some(Box::new(Confirmation {
             kws, envelope: 0.0, cursor: 0,
             scores: [0.0; CONFIRMATION_FRAMES],
-            peaks: [0; CONFIRMATION_FRAMES],
         }));
     }
 
@@ -600,7 +590,7 @@ impl Oww {
         }
         let p = self.score(false);
         let previous = self.half.score;
-        self.half.score = if self.guard == crate::WakeGuard::Distant && self.half.ring.len() == self.seq {
+        self.half.score = if self.use_shifted_window() && self.half.ring.len() == self.seq {
             self.score(true)
         } else {
             0.0
@@ -632,8 +622,50 @@ impl Oww {
         self.detect_pair(p, 0.0)
     }
 
+    fn use_shifted_window(&self) -> bool {
+        self.guard == WakeGuard::Distant
+            || (self.guard == WakeGuard::Quiet && self.confirmation.is_some())
+    }
+
+    // Два среза через 40 мс. Проверяем и предыдущую пару, поскольку
+    // KWS может закончить слово на один шаг позже основной сети.
+    fn joint_match(&self, now: Scores, prev: Scores, threshold: f32, kws: f32) -> Option<f32> {
+        if self.confirmation.is_none() || !self.use_shifted_window() {
+            return None;
+        }
+        // Четыре подряд уверенных среза за 120 мс достаточны даже при
+        // слабой оценке KWS. Одиночный выброс этого условия не выполнит.
+        if now.floor().min(prev.floor()) >= threshold.max(0.96)
+            && now.peak() >= threshold.max(0.995)
+        {
+            return Some(now.peak());
+        }
+        let supported = |pair: Scores| {
+            if pair.floor() >= 0.12 { pair.peak() } else { 0.0 }
+        };
+        let mut peak = supported(now);
+        // Когда первый пик уже прошёл, нужна более уверенная вторая модель.
+        if kws >= 0.75 {
+            peak = peak.max(supported(prev));
+        }
+        if kws >= 0.55 && peak >= threshold {
+            return Some(peak);
+        }
+        // Только со штатной чувствительности 6. На уровнях 1–5
+        // сохраняем повышенные требования к основной модели.
+        if threshold <= self.thresholds[5] {
+            if (kws >= 0.65 && peak >= 0.15) || (kws >= 0.55 && peak >= 0.50) {
+                return Some(peak.max(kws));
+            }
+            if kws >= 0.50 && now.peak() >= 0.85 && now.floor() >= 0.50 {
+                return Some(now.peak());
+            }
+        }
+        None
+    }
+
     fn detect_pair(&mut self, p: f32, previous_half: f32) -> bool {
-        let previous = self.last_prob;
+        let prev = Scores { main: self.last_prob, shifted: previous_half };
         self.last_prob = p;
         if self.cooldown > 0 {
             self.cooldown -= 1;
@@ -641,72 +673,62 @@ impl Oww {
         }
         let index = self.guard.index((self.sensitivity)());
         let mut threshold = self.thresholds[index];
-        // В тишине после слабого обращения допускаем треть шага до
-        // следующего порога. Сохраняем проверку соседнего выхода сети.
-        if self.guard == crate::WakeGuard::Distant && index < 5 {
+        if self.guard == WakeGuard::Distant && index < 5 {
             threshold -= (threshold - self.thresholds[index + 1]).max(0.0) / 3.0;
         }
-        let (second, accepted) = match &self.confirmation {
-            Some(c) => {
-                let score = c.score();
-                (score, c.corroborates(self.guard, score))
+        let now = Scores { main: p, shifted: self.half.score };
+        let kws = self.confirmation.as_ref().map_or(0.0, |c| c.score());
+        let hit = self.joint_match(now, prev, threshold, kws).or_else(|| {
+            let required = match self.guard {
+                WakeGuard::Off => 0.0,
+                WakeGuard::Background => 0.60,
+                WakeGuard::Quiet | WakeGuard::Distant => 0.55,
+            };
+            if self.confirmation.is_some() && kws < required {
+                return None;
             }
-            None => (0.0, true),
-        };
-        // Сильное совпадение в двух окнах уже подтверждено. Можно
-        // откликнуться сразу, не дожидаясь следующего блока в 80 мс.
-        if self.guard == crate::WakeGuard::Distant {
-            let half = self.half.score;
-            let peak = p.max(half);
-            let confirmed = p >= threshold.max(0.90) && previous >= threshold * 0.8;
-            // Проверяем сильный пик по соседнему окну.
-            let support = p.min(half).max(half.min(previous_half));
-            let shifted = peak >= threshold.max(0.96) && support >= threshold * 0.8;
-            let both = p.min(half) >= threshold.max(0.84);
-            let primary = if confirmed { p.max(previous) } else { peak };
-            // При тихом обращении два разных распознавателя могут
-            // подтвердить слово даже при слабом максимуме openWakeWord.
-            let agreement = index >= 5
-                && ((second >= 0.85 && peak >= 0.30 && support >= 0.10)
-                    || (second >= 0.75 && peak >= 0.50 && support >= 0.25));
-            if agreement || ((confirmed || shifted || both) && accepted) {
-                self.candidate = None;
-                self.last_wake_prob = if agreement { primary.max(second) } else { primary };
-                self.cooldown = 21;
-                return true;
-            }
+            self.primary_match(now, prev, threshold)
+        });
+        if let Some(probability) = hit {
+            self.candidate = None;
+            self.last_wake_prob = probability;
+            self.cooldown = 21;
+            return true;
         }
-        // Сравниваем именно соседние выходы сети (80 мс), а не несколько
-        // копий last_prob на коротких порциях микрофона.
-        if let Some((before, peak, previous_threshold)) = self.candidate.take() {
-            let required = threshold.max(previous_threshold);
-            // Между двумя основными оценками есть ещё одна со сдвигом
-            // на 40 мс. Она может подтвердить тихое слово и после пика.
-            let middle = self.half.score;
-            let supported = self.guard == crate::WakeGuard::Distant
-                && ((middle >= required && p >= required * 0.9)
-                    || (peak >= 0.96 && middle >= required * 0.8));
-            if peak >= required && accepted
-                && (supported || self.guard.confirms(before, peak, p, required))
-            {
-                self.last_wake_prob = peak.max(p);
-                self.cooldown = 21;
-                return true;
-            }
-        }
-        if p >= threshold {
-            self.candidate = Some((previous, p, threshold));
-        }
+        self.candidate = (p >= threshold).then_some((prev.main, p, threshold));
         false
+    }
+
+    // Обычный путь openWakeWord, включая автономную работу без KWS.
+    fn primary_match(&self, now: Scores, prev: Scores, threshold: f32) -> Option<f32> {
+        if self.guard == WakeGuard::Distant {
+            if now.main >= threshold.max(0.90) && prev.main >= threshold * 0.8 {
+                return Some(now.main.max(prev.main));
+            }
+            let support = now.floor().max(now.shifted.min(prev.shifted));
+            if (now.peak() >= threshold.max(0.96) && support >= threshold * 0.8)
+                || now.floor() >= threshold.max(0.84)
+            {
+                return Some(now.peak());
+            }
+        }
+        let (before, peak, previous_threshold) = self.candidate?;
+        let required = threshold.max(previous_threshold);
+        let supported = self.guard == WakeGuard::Distant
+            && ((now.shifted >= required && now.main >= required * 0.9)
+                || (peak >= 0.96 && now.shifted >= required * 0.8));
+        (peak >= required && (supported || self.guard.confirms(before, peak, now.main, required)))
+            .then_some(peak.max(now.main))
     }
 }
 
 impl crate::Wake for Oww {
     fn set_guard(&mut self, guard: crate::WakeGuard) {
-        if guard == WakeGuard::Off && self.guard != guard
-            && let Some(c) = &mut self.confirmation
-        {
-            c.reset();
+        if self.guard != guard && (guard == WakeGuard::Off || self.guard == WakeGuard::Off) {
+            self.candidate = None;
+            self.last_prob = 0.0;
+            self.half.score = 0.0;
+            if let Some(c) = &mut self.confirmation { c.reset(); }
         }
         self.guard = guard;
     }
@@ -729,6 +751,10 @@ impl crate::Wake for Oww {
         self.half.score = 0.0;
         self.candidate = None;
         self.last_prob = 0.0;
+    }
+
+    fn reject_hit(&mut self) {
+        self.cooldown = 0;
     }
 
     fn last_prob(&self) -> f32 {
@@ -881,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn one_model_cannot_wake_even_at_full_confidence() {
+    fn isolated_peak_or_kws_alone_cannot_wake() {
         for guard in [WakeGuard::Quiet, WakeGuard::Background, WakeGuard::Distant] {
             let mut model = with_confirmation();
             model.set_guard(guard);
@@ -906,7 +932,71 @@ mod tests {
             model.set_guard(guard);
             model.half.score = 0.35;
             model.confirmation.as_mut().unwrap().scores[0] = 0.95;
-            assert_eq!(model.detect(0.52), guard == WakeGuard::Distant);
+            assert_eq!(model.detect(0.52), guard != WakeGuard::Background);
+        }
+    }
+
+    #[test]
+    fn four_consistent_slices_survive_weak_kws_only_outside_background() {
+        for guard in [WakeGuard::Quiet, WakeGuard::Distant, WakeGuard::Background] {
+            let mut model = with_confirmation();
+            model.set_guard(guard);
+            model.half.score = 0.98;
+            assert!(!model.detect_pair(0.97, 0.0));
+            assert_eq!(model.detect_pair(0.999, 0.98), guard != WakeGuard::Background);
+        }
+    }
+
+    #[test]
+    fn late_kws_has_one_step_and_cannot_repeat_an_accepted_word() {
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Quiet);
+        model.half.score = 0.25;
+        assert!(!model.detect(0.3));
+        model.half.score = 0.0;
+        model.confirmation.as_mut().unwrap().scores[0] = 0.8;
+        assert!(model.detect_pair(0.0, 0.25));
+        assert_eq!(model.wake_prob(), 0.8);
+        model.half.score = 0.4;
+        assert!(!model.detect(0.4));
+        model.reject_hit();
+        assert!(model.detect(0.4));
+        assert!(!model.detect(0.4));
+    }
+
+    #[test]
+    fn quiet_word_with_two_moderate_scores_still_requires_shifted_support() {
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Distant);
+        model.confirmation.as_mut().unwrap().scores[0] = 0.60;
+        model.half.score = 0.01;
+        assert!(!model.detect(0.55));
+        model.half.score = 0.30;
+        assert!(model.detect(0.55));
+    }
+
+    #[test]
+    fn moderate_kws_needs_support_in_both_current_slices() {
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Quiet);
+        model.confirmation.as_mut().unwrap().scores[0] = 0.51;
+        model.half.score = 0.02;
+        assert!(!model.detect(0.9));
+        model.half.score = 0.61;
+        assert!(model.detect(0.9));
+        assert_eq!(model.wake_prob(), 0.9);
+    }
+
+    #[test]
+    fn cautious_sensitivity_and_background_do_not_take_weak_agreement() {
+        for guard in [WakeGuard::Quiet, WakeGuard::Distant, WakeGuard::Background] {
+            let mut model = with_confirmation();
+            model.sensitivity = Box::new(|| 5);
+            model.set_guard(guard);
+            model.half.score = 0.35;
+            model.confirmation.as_mut().unwrap().scores[0] = 0.95;
+            assert!(!model.detect(0.52));
+            assert!(!model.detect(0.52));
         }
     }
 
@@ -935,18 +1025,16 @@ mod tests {
     }
 
     #[test]
-    fn weaker_confirmation_requires_a_delayed_quiet_call() {
+    fn weak_old_kws_peak_does_not_confirm_a_new_word() {
         let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Distant);
         let c = model.confirmation.as_mut().unwrap();
-        c.scores[0] = 0.4;
-        c.cursor = 1;
-        assert!(!c.corroborates(WakeGuard::Distant, c.score()));
+        c.scores[0] = 0.41;
         c.cursor = 101;
-        assert!(c.corroborates(WakeGuard::Distant, c.score()));
-        assert!(!c.corroborates(WakeGuard::Background, c.score()));
-        assert!(!c.corroborates(WakeGuard::Quiet, c.score()));
-        c.peaks[12] = 5000;
-        assert!(!c.corroborates(WakeGuard::Distant, c.score()));
+        model.half.score = 0.99;
+        assert!(!model.detect_pair(0.99, 0.0));
+        assert!(!model.detect_pair(0.20, 0.99));
+        assert_eq!(model.cooldown, 0);
     }
 
     #[test]

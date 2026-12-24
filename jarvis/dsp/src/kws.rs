@@ -314,6 +314,9 @@ impl crate::Wake for Kws {
         self.cooldown = 100; // 1 с после разговора не слушаем — хвост своей же речи
     }
 
+    fn reject_hit(&mut self) {
+        self.cooldown = 0;
+    }
     fn wake_prob(&self) -> f32 {
         self.last_wake_prob
     }
