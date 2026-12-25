@@ -121,7 +121,7 @@ pub fn check_file(data: &Path, wav: &Path, store: &Store) -> Result<(), String> 
         let guard = evidence.guard_for_frame(store.wake_guard(), store.far_field() && w.phrase == crate::wake_profiles::DEFAULT_PHRASE);
         w.det.set_guard(guard);
         if w.det.feed(chunk) {
-            if evidence.accept_hit(speech, guard, w.det.wake_prob()) {
+            if evidence.accept_detection(speech, guard, w.det.as_ref()) {
                 hits.push(format!("{:.2} с ({:.2})", i.saturating_sub(300) as f64 * 0.01, w.det.wake_prob()));
             } else {
                 w.det.reject_hit();
