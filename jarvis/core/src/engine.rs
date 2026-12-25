@@ -171,6 +171,15 @@ impl WakeEvidence {
         }
     }
 
+    // Оставляем до 500 мс на запоздалый результат двух моделей, если
+    // пауза наступила сразу после слова на фоне длительного разговора.
+    pub(crate) fn accept_detection(&self, speech: bool, guard: WakeGuard, det: &dyn jarvis_dsp::Wake) -> bool {
+        self.accept_hit(speech, guard, det.wake_prob())
+            || (guard == WakeGuard::Background && self.recent_voice > 0 && speech
+                && self.silence <= RATE / 2 && det.wake_prob() >= 0.70
+                && det.confirmation_score().is_some_and(|s| s >= 0.55))
+    }
+
     pub(crate) fn observe_frame(&mut self, idle: bool, heard: bool, frame: &[i16], gain_db: i64) -> bool {
         let speech = self.observe(idle, heard, frame.len());
         // Общее усиление применено до детектора. +6 дБ почти удваивает
@@ -295,6 +304,31 @@ fn guarded_wake_ignores_short_noise_and_expired_tv_speech() {
     let speech = ev.observe(true, false, RATE / 4);
     assert!(speech);
     assert!(!ev.accept_hit(speech, ev.guard(true), 0.99));
+}
+
+#[test]
+fn short_pause_over_background_needs_two_models_and_recent_speech() {
+    struct Scores(f32, Option<f32>);
+    impl jarvis_dsp::Wake for Scores {
+        fn feed(&mut self, _: &[i16]) -> bool { false }
+        fn reset(&mut self) {}
+        fn last_prob(&self) -> f32 { self.0 }
+        fn confirmation_score(&self) -> Option<f32> { self.1 }
+    }
+    let mut ev = WakeEvidence::default();
+    ev.observe(true, true, RATE * 3);
+    let voice = ev.observe(true, false, RATE / 3);
+    let guard = ev.guard(true);
+    assert_eq!(guard, WakeGuard::Background);
+    let strong = Scores(0.81, Some(0.74));
+    assert!(ev.accept_detection(voice, guard, &strong));
+    assert!(!ev.accept_detection(voice, guard, &Scores(0.99, None)));
+    assert!(!ev.accept_detection(voice, guard, &Scores(0.99, Some(0.10))));
+    assert!(!ev.accept_detection(voice, guard, &Scores(0.40, Some(0.99))));
+    let voice = ev.observe(true, false, RATE / 4);
+    assert!(!ev.accept_detection(voice, guard, &strong));
+    ev.observe(false, false, 160);
+    assert!(!ev.accept_detection(true, guard, &strong));
 }
 
 #[test]
@@ -1491,7 +1525,7 @@ impl Engine {
                     let hit = ready && enabled && det.feed(&raw);
                     // У живой сессии своя проверка перебивания. В простое отсеиваем эхо озвучки
                     // до обеих веток активации, включая сбор примеров для обучения.
-                    let idle_hit = hit && idle && !muted_input && wake_evidence.accept_hit(speech, guard, det.wake_prob());
+                    let idle_hit = hit && idle && !muted_input && wake_evidence.accept_detection(speech, guard, det.as_ref());
                     if hit && live.is_none() && !idle_hit {
                         det.reject_hit();
                     }
@@ -1503,7 +1537,8 @@ impl Engine {
                         if idle_hit || ((first_report || prob >= 0.18) && Instant::now() >= next_report) {
                             let kws = det.confirmation_score().map(|s| format!("{s:.3}")).unwrap_or_else(|| "off".into());
                             let label = if idle_hit { "wake_15s" } else { "wake_sample" };
-                            log::info!("{label}: {} guard={guard:?} kws={kws}", e.listener.recent_stats());
+                            log::info!("{label}: {} guard={guard:?} kws={kws} sensitivity={} current={prob:.3} gap_ms={}",
+                                e.listener.recent_stats(), e.store.wake_sensitivity(), wake_evidence.silence / (RATE / 1000));
                             first_report = false;
                             next_report = Instant::now() + Duration::from_secs(30);
                         }

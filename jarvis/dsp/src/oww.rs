@@ -239,6 +239,21 @@ impl Confirmation {
         self.cursor = (self.cursor + 1) % self.scores.len();
     }
 
+    // KWS обычно совпадает с основным пиком или опережает его примерно на секунду.
+    fn background_scores(&self) -> (f32, f32) {
+        // Кольцо начинается с самого старого значения. Шаг 10 мс.
+        let mut recent = 0.0_f32;
+        let mut early = 0.0_f32;
+        for (i, &p) in self.scores[self.cursor..].iter().chain(&self.scores[..self.cursor]).enumerate() {
+            match CONFIRMATION_FRAMES - i {
+                1..=40 => recent = recent.max(p),
+                80.. => early = early.max(p),
+                _ => {}
+            }
+        }
+        (recent, early)
+    }
+
     fn score(&self) -> f32 {
         self.scores.iter().copied().fold(0.0, f32::max)
     }
@@ -253,9 +268,31 @@ struct Scores {
 impl Scores {
     fn peak(self) -> f32 { self.main.max(self.shifted) }
     fn floor(self) -> f32 { self.main.min(self.shifted) }
+    fn supported_peak(self) -> f32 {
+        if self.floor() >= 0.12 { self.peak() } else { 0.0 }
+    }
+}
+
+// Средняя мощность в каждой мел-полосе за ~1,25 с. На фоне речи
+// приглушаем устойчивые полосы, сохраняя краткие изменения спектра.
+// Только для штатного openWakeWord. KWS и звук для диалога не меняются.
+#[derive(Default)]
+struct BackgroundSpectrum([f64; MELS]);
+
+impl BackgroundSpectrum {
+    fn filter(&mut self, band: usize, power: f64, background: bool) -> f64 {
+        let mean = &mut self.0[band];
+        *mean += (power - *mean) * 0.008;
+        if !background || power == 0.0 {
+            return power;
+        }
+        let gain = power / (power + 1.5 * *mean);
+        power * gain.max(0.015)
+    }
 }
 
 pub struct Oww {
+    spectrum: BackgroundSpectrum,
     confirmation: Option<Box<Confirmation>>,
     window: Vec<f32>,
     mel_sparse: Vec<(usize, Vec<f32>)>, // разрежённые полосы мел-фильтра [m] -> (start_bin, weights)
@@ -474,6 +511,7 @@ impl Oww {
             fft: crate::Rfft::new(NFFT),
             frame_buf: vec![0.0; NFFT],
             power: vec![0.0; BINS],
+            spectrum: BackgroundSpectrum::default(),
             mel_buf: vec![0.0; frames_per_step * MELS],
             h1: vec![0.0; h],
         })
@@ -504,6 +542,7 @@ impl Oww {
         for convolution in &mut self.convs { convolution.reset(); }
         for pool in self.pools.iter_mut().flatten() { pool.reset(); }
         self.ring.clear();
+        self.spectrum = BackgroundSpectrum::default();
         self.half.reset();
         self.cooldown = 0;
         self.candidate = None;
@@ -528,11 +567,14 @@ impl Oww {
             }
             self.fft.power(&self.frame_buf, &mut self.power);
             let row = &mut self.mel_buf[t * MELS..(t + 1) * MELS];
-            for (cell, (start, weights)) in row.iter_mut().zip(&self.mel_sparse) {
+            for (band, (cell, (start, weights))) in row.iter_mut().zip(&self.mel_sparse).enumerate() {
                 let mut acc = 0f64;
                 let p = &self.power[*start..*start + weights.len()];
                 for (&pwr, &w) in p.iter().zip(weights) {
                     acc += pwr as f64 * w as f64;
+                }
+                if self.confirmation.is_some() && self.guard != WakeGuard::Off {
+                    acc = self.spectrum.filter(band, acc, self.guard == WakeGuard::Background);
                 }
                 let db = 10.0 * acc.max(self.floor).log10();
                 *cell = db as f32;
@@ -624,13 +666,38 @@ impl Oww {
 
     fn use_shifted_window(&self) -> bool {
         self.guard == WakeGuard::Distant
-            || (self.guard == WakeGuard::Quiet && self.confirmation.is_some())
+            || (self.guard != WakeGuard::Off && self.confirmation.is_some())
     }
 
     // Два среза через 40 мс. Проверяем и предыдущую пару, поскольку
     // KWS может закончить слово на один шаг позже основной сети.
     fn joint_match(&self, now: Scores, prev: Scores, threshold: f32, kws: f32) -> Option<f32> {
         if self.confirmation.is_none() || !self.use_shifted_window() {
+            return None;
+        }
+        if self.guard == WakeGuard::Background {
+            // Сохраняем строгий порог при чувствительности 1–5. На фоне
+            // нужны оба среза и отдельное подтверждение KWS. Для позднего
+            // пика учитываем отдельный интервал опережения KWS.
+            if threshold > self.thresholds[4] {
+                return None;
+            }
+            let (recent, early) = self.confirmation.as_ref()?.background_scores();
+            // При сильном перекрытии KWS лучше выделяет слово. Нужен
+            // также сигнал от обоих срезов основной сети, даже если он слаб.
+            if recent.max(early) >= 0.85 {
+                let agrees = |s: Scores| s.peak() >= 0.12 && s.floor() >= 0.06;
+                if agrees(now) || agrees(prev) {
+                    return Some(recent.max(early));
+                }
+            }
+            let peak = now.supported_peak().max(prev.supported_peak());
+            if (peak >= 0.70 && recent >= 0.40)
+                || (peak >= 0.55 && early >= 0.50)
+                || (peak >= 0.30 && recent >= 0.55 && now.floor().min(prev.floor()) >= 0.12)
+            {
+                return Some(peak);
+            }
             return None;
         }
         // Четыре подряд уверенных среза за 120 мс достаточны даже при
@@ -640,13 +707,10 @@ impl Oww {
         {
             return Some(now.peak());
         }
-        let supported = |pair: Scores| {
-            if pair.floor() >= 0.12 { pair.peak() } else { 0.0 }
-        };
-        let mut peak = supported(now);
+        let mut peak = now.supported_peak();
         // Когда первый пик уже прошёл, нужна более уверенная вторая модель.
         if kws >= 0.75 {
-            peak = peak.max(supported(prev));
+            peak = peak.max(prev.supported_peak());
         }
         if kws >= 0.55 && peak >= threshold {
             return Some(peak);
@@ -728,6 +792,7 @@ impl crate::Wake for Oww {
             self.candidate = None;
             self.last_prob = 0.0;
             self.half.score = 0.0;
+            self.spectrum = BackgroundSpectrum::default();
             if let Some(c) = &mut self.confirmation { c.reset(); }
         }
         self.guard = guard;
@@ -747,6 +812,7 @@ impl crate::Wake for Oww {
     fn reset(&mut self) {
         // сеть потоковая: сброс контекста давал ~2,5 с «глухоты»; подавляем лишь повторный оклик
         if let Some(c) = &mut self.confirmation { c.reset(); }
+        self.spectrum = BackgroundSpectrum::default();
         self.cooldown = 12;
         self.half.score = 0.0;
         self.candidate = None;
@@ -926,13 +992,79 @@ mod tests {
     }
 
     #[test]
-    fn agreement_rescues_soft_call_but_never_relaxes_tv_guard() {
+    fn soft_call_over_speech_needs_two_pairs_instead_of_one() {
         for guard in [WakeGuard::Distant, WakeGuard::Background, WakeGuard::Quiet] {
             let mut model = with_confirmation();
             model.set_guard(guard);
             model.half.score = 0.35;
-            model.confirmation.as_mut().unwrap().scores[0] = 0.95;
+            let c = model.confirmation.as_mut().unwrap();
+            c.scores[0] = 0.60;
+            c.cursor = 1;
             assert_eq!(model.detect(0.52), guard != WakeGuard::Background);
+            if guard == WakeGuard::Background {
+                assert!(model.detect_pair(0.45, 0.35));
+            }
+        }
+    }
+
+    #[test]
+    fn strong_kws_cannot_replace_both_slices_in_background() {
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Background);
+        let c = model.confirmation.as_mut().unwrap();
+        c.scores[0] = 0.89;
+        c.cursor = 1;
+        model.half.score = 0.01;
+        assert!(!model.detect(0.27));
+        model.half.score = 0.09;
+        assert!(!model.detect(0.03));
+        assert!(model.detect(0.15));
+        assert_eq!(model.wake_prob(), 0.89);
+    }
+
+    #[test]
+    fn background_spectrum_preserves_other_modes_and_transients() {
+        let mut spectrum = BackgroundSpectrum::default();
+        for _ in 0..500 {
+            assert_eq!(spectrum.filter(0, 100.0, false), 100.0);
+        }
+        let steady = spectrum.filter(0, 100.0, true);
+        assert!(steady > 0.0 && steady < 50.0);
+        assert!(spectrum.filter(0, 10000.0, true) > 9500.0);
+        assert!(spectrum.filter(1, 100.0, true) > 95.0);
+        assert_eq!(spectrum.filter(0, 0.0, true), 0.0);
+    }
+
+    #[test]
+    fn background_window_wraps_and_reset_forgets_the_room() {
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Background);
+        assert!(model.use_shifted_window());
+        let c = model.confirmation.as_mut().unwrap();
+        c.cursor = 3;
+        c.scores[CONFIRMATION_FRAMES - 1] = 0.73;
+        c.scores[60] = 0.56;
+        assert_eq!(c.background_scores(), (0.73, 0.0));
+        c.cursor = 45;
+        assert_eq!(c.background_scores(), (0.0, 0.56));
+        model.spectrum.filter(0, 10.0, true);
+        model.reset();
+        assert_eq!(model.spectrum.0, [0.0; MELS]);
+        assert_eq!(model.confirmation.unwrap().background_scores(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn background_requires_aligned_confirmation_and_shifted_support() {
+        for (age, expected) in [(1, true), (39, true), (50, false), (79, true), (127, true)] {
+            let mut model = with_confirmation();
+            model.set_guard(WakeGuard::Background);
+            let c = model.confirmation.as_mut().unwrap();
+            c.scores[0] = 0.53;
+            c.cursor = age + 1;
+            c.cursor %= CONFIRMATION_FRAMES;
+            assert!(!model.detect(0.98));
+            model.half.score = 0.48;
+            assert_eq!(model.detect_pair(0.78, 0.0), expected);
         }
     }
 
