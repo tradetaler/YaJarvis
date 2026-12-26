@@ -214,6 +214,7 @@ const CONFIRMATION_FRAMES: usize = 128;
 struct Confirmation {
     kws: Kws,
     envelope: f32,
+    quiet_frames: usize,
     scores: [f32; CONFIRMATION_FRAMES],
     cursor: usize,
 }
@@ -223,7 +224,26 @@ impl Confirmation {
         self.kws.reset();
         self.scores.fill(0.0);
         self.envelope = 0.0;
+        self.quiet_frames = 0;
         self.cursor = 0;
+    }
+
+    // Кадр мел-спектра — 10 мс. Дополнительное подавление шума
+    // для слабого оклика разрешаем после секунды без фоновой речи.
+    // Громкий слог или разговор снимает допуск до следующей паузы.
+    fn filter_frame(&mut self, guard: WakeGuard) -> bool {
+        const QUIET_FRAMES: usize = 100;
+        match guard {
+            WakeGuard::Quiet => {
+                self.quiet_frames = (self.quiet_frames + 1).min(QUIET_FRAMES);
+                false
+            }
+            WakeGuard::Distant if self.envelope < 1600.0 => self.quiet_frames == QUIET_FRAMES,
+            _ => {
+                self.quiet_frames = 0;
+                guard == WakeGuard::Background
+            }
+        }
     }
 
     fn observe(&mut self, pcm: &[i16]) {
@@ -237,6 +257,21 @@ impl Confirmation {
         self.kws.feed(&scaled[..pcm.len()]);
         self.scores[self.cursor] = self.kws.last_prob();
         self.cursor = (self.cursor + 1) % self.scores.len();
+    }
+
+    // Короткое совпадение обеих сетей. При слабой основной оценке
+    // единичного всплеска и сохранённого пика от прежнего слова мало.
+    fn sustained_recent(&self) -> bool {
+        let mut run = 0;
+        for &score in self.scores[self.cursor..].iter().chain(&self.scores[..self.cursor]).rev().take(16) {
+            if score >= 0.70 {
+                run += 1;
+                if run == 4 { return true; }
+            } else {
+                run = 0;
+            }
+        }
+        false
     }
 
     // KWS обычно совпадает с основным пиком или опережает его примерно на секунду.
@@ -273,21 +308,26 @@ impl Scores {
     }
 }
 
-// Средняя мощность в каждой мел-полосе за ~1,25 с. На фоне речи
-// приглушаем устойчивые полосы, сохраняя краткие изменения спектра.
+// Средняя мощность в каждой мел-полосе за ~1,25 с. На фоне речи и при тихом
+// дальнем обращении приглушаем устойчивые полосы, сохраняя краткие изменения спектра.
 // Только для штатного openWakeWord. KWS и звук для диалога не меняются.
 #[derive(Default)]
 struct BackgroundSpectrum([f64; MELS]);
 
 impl BackgroundSpectrum {
-    fn filter(&mut self, band: usize, power: f64, background: bool) -> f64 {
+    fn filter(&mut self, band: usize, power: f64, mode: WakeGuard) -> f64 {
         let mean = &mut self.0[band];
         *mean += (power - *mean) * 0.008;
-        if !background || power == 0.0 {
-            return power;
-        }
+        // Во время тихого оклика глубокое подавление съедает согласные.
+        // Оставляем не менее 70% мощности каждой полосы.
+        let min_gain = match mode {
+            WakeGuard::Background => 0.015,
+            WakeGuard::Distant => 0.70,
+            _ => return power,
+        };
+        if power == 0.0 { return 0.0; }
         let gain = power / (power + 1.5 * *mean);
-        power * gain.max(0.015)
+        power * gain.max(min_gain)
     }
 }
 
@@ -330,7 +370,7 @@ impl Oww {
     /// Только для штатного слова «Джарвис». У обученных слов другой классификатор.
     pub fn enable_confirmation(&mut self, kws: Kws) {
         self.confirmation = Some(Box::new(Confirmation {
-            kws, envelope: 0.0, cursor: 0,
+            kws, envelope: 0.0, quiet_frames: 0, cursor: 0,
             scores: [0.0; CONFIRMATION_FRAMES],
         }));
     }
@@ -561,6 +601,11 @@ impl Oww {
         }
         let mut top = f64::NEG_INFINITY;
         for t in 0..n {
+            let filter = if self.confirmation.as_mut().is_some_and(|c| c.filter_frame(self.guard)) {
+                self.guard
+            } else {
+                WakeGuard::Off
+            };
             let src = &self.buf[t * HOP..t * HOP + NFFT];
             for (dst, (&x, &w)) in self.frame_buf.iter_mut().zip(src.iter().zip(&self.window)) {
                 *dst = x * w;
@@ -574,7 +619,7 @@ impl Oww {
                     acc += pwr as f64 * w as f64;
                 }
                 if self.confirmation.is_some() && self.guard != WakeGuard::Off {
-                    acc = self.spectrum.filter(band, acc, self.guard == WakeGuard::Background);
+                    acc = self.spectrum.filter(band, acc, filter);
                 }
                 let db = 10.0 * acc.max(self.floor).log10();
                 *cell = db as f32;
@@ -682,12 +727,22 @@ impl Oww {
             if threshold > self.thresholds[4] {
                 return None;
             }
-            let (recent, early) = self.confirmation.as_ref()?.background_scores();
+            let confirmation = self.confirmation.as_ref()?;
+            let (recent, early) = confirmation.background_scores();
+            // При наложении голосов оба среза могут быть слабыми.
+            // Нужны четыре оценки KWS подряд за последние 160 мс.
+            if recent >= 0.70 && now.peak() >= 0.04 && now.floor() >= 0.012
+                && confirmation.sustained_recent()
+            {
+                return Some(recent);
+            }
             // При сильном перекрытии KWS лучше выделяет слово. Нужен
             // также сигнал от обоих срезов основной сети, даже если он слаб.
             if recent.max(early) >= 0.85 {
                 let agrees = |s: Scores| s.peak() >= 0.12 && s.floor() >= 0.06;
-                if agrees(now) || agrees(prev) {
+                // Для прошлой пары нужен след слова и в текущей.
+                // Иначе пик KWS может уже относиться к другой фразе.
+                if agrees(now) || (agrees(prev) && now.peak() >= 0.02) {
                     return Some(recent.max(early));
                 }
             }
@@ -1023,16 +1078,70 @@ mod tests {
     }
 
     #[test]
+    fn late_background_confirmation_needs_a_current_tail() {
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Background);
+        model.half.score = 0.18;
+        assert!(!model.detect(0.35));
+        model.confirmation.as_mut().unwrap().scores[0] = 0.92;
+        model.half.score = 0.0;
+        assert!(!model.detect_pair(0.006, 0.18));
+        assert_eq!(model.cooldown, 0);
+    }
+
+    #[test]
+    fn distant_filter_requires_quiet_and_does_not_carry_over_from_tv() {
+        let mut model = with_confirmation();
+        let c = model.confirmation.as_mut().unwrap();
+        for _ in 0..99 { assert!(!c.filter_frame(WakeGuard::Quiet)); }
+        assert!(!c.filter_frame(WakeGuard::Distant));
+        assert!(!c.filter_frame(WakeGuard::Quiet));
+        assert!(c.filter_frame(WakeGuard::Distant));
+        assert!(c.filter_frame(WakeGuard::Background));
+        assert!(!c.filter_frame(WakeGuard::Distant));
+        for _ in 0..100 { c.filter_frame(WakeGuard::Quiet); }
+        c.observe(&[1800; HOP]);
+        assert!(!c.filter_frame(WakeGuard::Distant));
+        c.reset();
+        assert!(!c.filter_frame(WakeGuard::Distant));
+    }
+
+    #[test]
+    fn masked_word_requires_sustained_recent_confirmation_and_both_windows() {
+        let mut model = with_confirmation();
+        model.set_guard(WakeGuard::Background);
+        model.half.score = 0.025;
+        let c = model.confirmation.as_mut().unwrap();
+        c.scores[CONFIRMATION_FRAMES - 2..].fill(0.76);
+        c.scores[0] = 0.72;
+        c.cursor = 1;
+        assert!(!model.detect(0.08));
+        let c = model.confirmation.as_mut().unwrap();
+        c.scores[1] = 0.74;
+        c.cursor = 2;
+        assert!(c.sustained_recent());
+        c.cursor = 15;
+        assert!(!c.sustained_recent());
+        c.cursor = 2;
+        model.half.score = 0.0;
+        assert!(!model.detect(0.08));
+        model.half.score = 0.025;
+        assert!(model.detect(0.08));
+        assert!(!model.detect(0.08));
+    }
+
+    #[test]
     fn background_spectrum_preserves_other_modes_and_transients() {
         let mut spectrum = BackgroundSpectrum::default();
         for _ in 0..500 {
-            assert_eq!(spectrum.filter(0, 100.0, false), 100.0);
+            assert_eq!(spectrum.filter(0, 100.0, WakeGuard::Quiet), 100.0);
         }
-        let steady = spectrum.filter(0, 100.0, true);
+        let steady = spectrum.filter(0, 100.0, WakeGuard::Background);
         assert!(steady > 0.0 && steady < 50.0);
-        assert!(spectrum.filter(0, 10000.0, true) > 9500.0);
-        assert!(spectrum.filter(1, 100.0, true) > 95.0);
-        assert_eq!(spectrum.filter(0, 0.0, true), 0.0);
+        assert_eq!(spectrum.filter(0, 100.0, WakeGuard::Distant), 70.0);
+        assert!(spectrum.filter(0, 10000.0, WakeGuard::Background) > 9500.0);
+        assert!(spectrum.filter(1, 100.0, WakeGuard::Background) > 95.0);
+        assert_eq!(spectrum.filter(0, 0.0, WakeGuard::Background), 0.0);
     }
 
     #[test]
@@ -1047,7 +1156,7 @@ mod tests {
         assert_eq!(c.background_scores(), (0.73, 0.0));
         c.cursor = 45;
         assert_eq!(c.background_scores(), (0.0, 0.56));
-        model.spectrum.filter(0, 10.0, true);
+        model.spectrum.filter(0, 10.0, WakeGuard::Background);
         model.reset();
         assert_eq!(model.spectrum.0, [0.0; MELS]);
         assert_eq!(model.confirmation.unwrap().background_scores(), (0.0, 0.0));
